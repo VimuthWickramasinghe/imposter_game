@@ -347,11 +347,23 @@ CREATE TABLE IF NOT EXISTS round_plans (
   updated_at TIMESTAMPTZ DEFAULT now()
 );
 
--- 3. Enable Row Level Security (RLS)
+-- 3. Table: team_submissions (Clues up to 3 words across Collection 1, 2, 3)
+CREATE TABLE IF NOT EXISTS team_submissions (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  round_number INT NOT NULL DEFAULT 1,
+  collection_number INT NOT NULL DEFAULT 1,
+  team_number INT NOT NULL,
+  answer TEXT NOT NULL,
+  time_formatted VARCHAR(20),
+  submitted_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 4. Enable Row Level Security (RLS)
 ALTER TABLE game_teams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE round_plans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE team_submissions ENABLE ROW LEVEL SECURITY;
 
--- 4. Allow public access via Supabase publishable/anon key
+-- 5. Allow public access via Supabase publishable/anon key
 DROP POLICY IF EXISTS "Allow public access game_teams" ON game_teams;
 CREATE POLICY "Allow public access game_teams"
   ON game_teams FOR ALL
@@ -365,5 +377,46 @@ CREATE POLICY "Allow public access round_plans"
   TO anon, authenticated
   USING (true)
   WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow public access team_submissions" ON team_submissions;
+CREATE POLICY "Allow public access team_submissions"
+  ON team_submissions FOR ALL
+  TO anon, authenticated
+  USING (true)
+  WITH CHECK (true);
 `;
+
+/**
+ * Save team clue submission to Supabase database (optional sync)
+ */
+export async function saveTeamSubmissionToDatabase(submission: {
+  teamNumber: number;
+  roundNumber: number;
+  collectionNumber: number;
+  answer: string;
+  timeFormatted: string;
+}): Promise<{ success: boolean; message: string }> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { success: false, message: 'Supabase credentials not configured.' };
+  }
+
+  try {
+    const record = {
+      team_number: submission.teamNumber,
+      round_number: submission.roundNumber,
+      collection_number: submission.collectionNumber,
+      answer: submission.answer,
+      time_formatted: submission.timeFormatted,
+    };
+
+    const { error } = await supabase.from('team_submissions').insert([record]);
+    if (error) throw new Error(error.message);
+
+    return { success: true, message: 'Submission saved to Supabase!' };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Unknown error';
+    return { success: false, message: `Submission save error: ${errorMsg}` };
+  }
+}
+
 

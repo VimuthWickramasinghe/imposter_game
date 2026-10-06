@@ -38,21 +38,47 @@ export default function ParticipantsPage() {
     const { state, castVote, submitAnswer } = useGame();
     const [team] = useState<TeamEntry | null>(getStoredTeam);
     const [submittedWord, setSubmittedWord] = useState("");
+    const [clueError, setClueError] = useState<string | null>(null);
     const [selectedVote, setSelectedVote] = useState<number | null>(null);
 
     const myTeam = team ? state.teams.find((t) => t.id === team.teamNumber) : null;
     const currentRound = state.rounds[state.currentRound - 1];
     const hasVoted = myTeam?.votedFor !== null && myTeam?.votedFor !== undefined;
 
+    // Submissions for this team in the active round
+    const teamRoundSubmissions = team
+        ? state.submissions.filter((s) => s.teamNumber === team.teamNumber && s.roundNumber === state.currentRound)
+        : [];
+
+    const activeCollectionSubmission = teamRoundSubmissions.find(
+        (s) => s.collectionNumber === state.currentCollection
+    );
+
     const handleVoteSubmit = () => {
         if (!selectedVote || !team) return;
         castVote(team.teamNumber, selectedVote);
     };
 
+    const wordTokens = submittedWord.trim() ? submittedWord.trim().split(/\s+/).filter(Boolean) : [];
+    const wordCount = wordTokens.length;
+
     const handleWordSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        if (!submittedWord.trim() || !team) return;
-        submitAnswer(team.teamNumber, submittedWord.trim().toUpperCase());
+        if (!team) return;
+
+        const tokens = submittedWord.trim().split(/\s+/).filter(Boolean);
+        if (tokens.length === 0) {
+            setClueError("Please enter your clue.");
+            return;
+        }
+        if (tokens.length > 3) {
+            setClueError(`Maximum 3 words allowed. You entered ${tokens.length} words.`);
+            return;
+        }
+
+        setClueError(null);
+        submitAnswer(team.teamNumber, tokens.join(" ").toUpperCase(), state.currentCollection);
+        setSubmittedWord("");
     };
 
     return (
@@ -93,11 +119,16 @@ export default function ParticipantsPage() {
                 </section>
             ) : state.phase === 'discussion' ? (
                 <section className="participant-panel">
-                    <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+                    <div className="flex items-center justify-between pb-3 border-b border-gray-100 gap-2">
                         <span className="text-xs font-mono font-bold text-gray-500">Table {team.teamNumber}</span>
-                        <span className="text-xs bg-gray-900 text-white px-2.5 py-0.5 rounded-full font-bold">
-                            Round {state.currentRound}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] bg-gray-900 text-white px-2 py-0.5 rounded-md font-bold">
+                                Round {state.currentRound}
+                            </span>
+                            <span className="text-[11px] bg-purple-600 text-white px-2 py-0.5 rounded-md font-bold">
+                                Collection {state.currentCollection} / 3
+                            </span>
+                        </div>
                     </div>
 
                     {myTeam?.isImposter ? (
@@ -108,7 +139,7 @@ export default function ParticipantsPage() {
                             <h2 className="text-xl font-black text-gray-900 mt-2 mb-1">You only get the Hint:</h2>
                             <p className="text-lg font-bold text-orange-700 italic">“{myTeam.hint || currentRound?.hint}”</p>
                             <p className="text-xs text-gray-500 mt-2">
-                                Blend in with the other tables! Listen closely to their clues to guess the secret word.
+                                Blend in with the other tables! Listen closely to their clues to guess the secret word. Clues must be 1 to 3 words.
                             </p>
                         </div>
                     ) : (
@@ -119,33 +150,130 @@ export default function ParticipantsPage() {
                             <h2 className="text-xl font-black text-gray-900 mt-2 mb-1">Secret Word:</h2>
                             <p className="text-2xl font-mono font-black text-blue-900">{myTeam?.word || currentRound?.word}</p>
                             <p className="text-xs text-gray-500 mt-2">
-                                Give clues that show you know this word without revealing it to the imposter!
+                                Give clues (up to 3 words) that show you know this word without revealing it to the imposter!
                             </p>
                         </div>
                     )}
 
-                    {/* Word clue submission */}
-                    <form onSubmit={handleWordSubmit} className="mt-4 text-left">
-                        <label className="block text-xs font-bold text-gray-600 mb-1">Your Team Clue</label>
+                    {/* Active Collection Status */}
+                    {activeCollectionSubmission && (
+                        <div className="p-3 bg-green-50 border border-green-200 rounded-xl text-left mb-3">
+                            <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-bold text-green-800">
+                                    ✓ Submitted for Collection {state.currentCollection}
+                                </span>
+                                <span className="text-[10px] font-mono text-green-600">
+                                    {activeCollectionSubmission.timeFormatted}
+                                </span>
+                            </div>
+                            <p className="font-mono font-bold text-gray-900 text-sm mt-1">
+                                &quot;{activeCollectionSubmission.answer}&quot;
+                            </p>
+                            <p className="text-[10px] text-gray-400 mt-0.5">
+                                You can enter a new clue below if you wish to revise it.
+                            </p>
+                        </div>
+                    )}
+
+                    {/* Word clue submission form */}
+                    <form onSubmit={handleWordSubmit} className="mt-2 text-left">
+                        <div className="flex items-center justify-between mb-1">
+                            <label className="text-xs font-bold text-gray-700">
+                                Clue for Collection {state.currentCollection}
+                            </label>
+                            <span
+                                className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
+                                    wordCount > 3
+                                        ? 'bg-red-100 text-red-700'
+                                        : wordCount > 0
+                                        ? 'bg-blue-100 text-blue-700'
+                                        : 'bg-gray-100 text-gray-500'
+                                }`}
+                            >
+                                {wordCount} / 3 words
+                            </span>
+                        </div>
+
                         <div className="flex gap-2">
                             <input
                                 type="text"
                                 value={submittedWord}
-                                onChange={(e) => setSubmittedWord(e.target.value)}
-                                placeholder={myTeam?.submittedWord || "Enter one-word clue"}
-                                className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                onChange={(e) => {
+                                    setSubmittedWord(e.target.value);
+                                    if (clueError) setClueError(null);
+                                }}
+                                placeholder={activeCollectionSubmission?.answer || "Enter clue (max 3 words)"}
+                                className={`flex-1 border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 ${
+                                    wordCount > 3
+                                        ? 'border-red-400 focus:ring-red-400 bg-red-50/30'
+                                        : 'border-gray-300 focus:ring-blue-600'
+                                }`}
                             />
                             <button
                                 type="submit"
-                                className="bg-gray-900 text-white px-3 py-2 text-xs font-bold rounded-lg hover:bg-gray-800"
+                                disabled={wordCount > 3 || wordCount === 0}
+                                className="bg-gray-900 text-white px-3 py-2 text-xs font-bold rounded-lg hover:bg-gray-800 disabled:bg-gray-300 disabled:cursor-not-allowed transition cursor-pointer"
                             >
-                                Submit
+                                {activeCollectionSubmission ? 'Update' : 'Submit'}
                             </button>
                         </div>
-                        {myTeam?.submittedWord && (
-                            <p className="text-[11px] text-green-600 mt-1">Submitted: <strong>{myTeam.submittedWord}</strong></p>
+
+                        {clueError ? (
+                            <p className="text-[11px] text-red-600 font-semibold mt-1.5">{clueError}</p>
+                        ) : (
+                            <p className="text-[10px] text-gray-400 mt-1">
+                                Give up to 3 words. Clues must not exceed 3 words.
+                            </p>
                         )}
                     </form>
+
+                    {/* History of Previous Collections in This Round */}
+                    {teamRoundSubmissions.length > 0 && (
+                        <div className="mt-4 pt-3 border-t border-gray-100 text-left">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-2">
+                                Round {state.currentRound} Clues History
+                            </p>
+                            <div className="space-y-1.5">
+                                {[1, 2, 3].map((num) => {
+                                    const sub = teamRoundSubmissions.find((s) => s.collectionNumber === num);
+                                    const isCurrent = state.currentCollection === num;
+
+                                    return (
+                                        <div
+                                            key={num}
+                                            className={`flex items-center justify-between p-2 rounded-lg text-xs ${
+                                                isCurrent
+                                                    ? 'bg-purple-50/80 border border-purple-200'
+                                                    : sub
+                                                    ? 'bg-gray-50 border border-gray-100'
+                                                    : 'opacity-40 border border-dashed border-gray-200'
+                                            }`}
+                                        >
+                                            <span className="font-semibold text-gray-700">
+                                                Collection {num}
+                                            </span>
+                                            {sub ? (
+                                                <span className="font-mono font-bold text-gray-900">
+                                                    {sub.answer}{' '}
+                                                    <span className="text-[10px] font-normal text-gray-400 font-sans">
+                                                        ({sub.timeFormatted})
+                                                    </span>
+                                                </span>
+                                            ) : isCurrent ? (
+                                                <span className="text-purple-600 font-medium italic text-[11px]">
+                                                    Active now
+                                                </span>
+                                            ) : (
+                                                <span className="text-gray-400 italic text-[11px]">
+                                                    Not yet
+                                                </span>
+                                            )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
                 </section>
             ) : state.phase === 'voting' ? (
                 <section className="participant-panel">

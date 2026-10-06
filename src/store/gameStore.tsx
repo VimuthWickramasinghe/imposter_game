@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, type ReactNode } from 'react';
 import { GameContext } from './gameContext';
+import { supabase, isSupabaseConfigured, loadTeamsFromDatabase } from '@/lib/supabase';
 
 export type GamePhase =
   | 'setup'
@@ -40,7 +41,8 @@ export interface RoundPlanItem {
 
 export interface TeamSubmission {
   teamNumber: number;
-  pairedWithTeam?: number;
+  roundNumber: number;
+  collectionNumber: number; // 1, 2, or 3
   answer: string;
   submittedAt: number;
   timeFormatted: string;
@@ -158,6 +160,7 @@ export interface GameState {
   phase: GamePhase;
   numTeams: number;
   currentRound: number;
+  currentCollection: number; // 1, 2, or 3
   totalRounds: number;
   generatedTeams: GeneratedTeam[];
   roundPlans: RoundPlanItem[];
@@ -197,6 +200,7 @@ const defaultState: GameState = {
   phase: 'setup',
   numTeams: 4,
   currentRound: 0,
+  currentCollection: 1,
   totalRounds: 3,
   generatedTeams: initialTeams,
   roundPlans: DEFAULT_ROUND_PLANS.slice(0, 3),
@@ -262,7 +266,9 @@ export interface GameContextType {
   pauseTimer: () => void;
   resetTimer: (seconds?: number) => void;
   openVotingPhase: () => void;
-  submitAnswer: (teamNumber: number, answer: string, pairedWithTeam?: number) => void;
+  setCurrentCollection: (collectionNumber: number) => void;
+  advanceToNextCollection: () => void;
+  submitAnswer: (teamNumber: number, answer: string, collectionNumber?: number) => void;
   castVote: (voterTeamId: number, targetTeamId: number) => void;
   advanceToNextRound: () => void;
   revealWinnerAndFinish: () => void;
@@ -273,8 +279,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const [state, setStateInternal] = useState<GameState>(getInitialState);
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const supabaseChannelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
 
-  // Synchronize state changes to localStorage and broadcast channel
+  // Synchronize state changes to localStorage, BroadcastChannel, and Supabase Realtime
   const updateAndBroadcast = (updater: (prev: GameState) => GameState) => {
     setStateInternal((prev) => {
       const next = updater(prev);
@@ -282,6 +289,15 @@ export function GameProvider({ children }: { children: ReactNode }) {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
           broadcastChannelRef.current?.postMessage({ type: 'STATE_UPDATE', payload: next });
+
+          // Send to Supabase Realtime for cross-device sync (Desktop Host <-> Mobile Participants)
+          if (supabaseChannelRef.current) {
+            supabaseChannelRef.current.send({
+              type: 'broadcast',
+              event: 'STATE_UPDATE',
+              payload: next,
+            });
+          }
         } catch {
           // ignore
         }
@@ -290,7 +306,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  // Cross-tab sync setup
+  // Cross-tab and cross-device sync setup
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -326,8 +342,49 @@ export function GameProvider({ children }: { children: ReactNode }) {
       };
     }
 
+    // Supabase Realtime channel for cross-device sync (e.g. mobile phones connecting to host)
+    let cleanupSb = () => {};
+    if (supabase && isSupabaseConfigured) {
+      const sbChannel = supabase.channel('imposter_game_realtime_sync');
+      supabaseChannelRef.current = sbChannel;
+
+      sbChannel
+        .on('broadcast', { event: 'STATE_UPDATE' }, ({ payload }) => {
+          if (payload && typeof payload === 'object') {
+            setStateInternal(payload as GameState);
+          }
+        })
+        .subscribe();
+
+      cleanupSb = () => {
+        if (supabase) {
+          supabase.removeChannel(sbChannel);
+        }
+        supabaseChannelRef.current = null;
+      };
+
+      // Load saved teams from Supabase database if local store is at default state
+      loadTeamsFromDatabase().then((res) => {
+        if (res.success && res.data.length > 0) {
+          setStateInternal((current) => {
+            if (!current.isGameRunning && current.currentRound === 0) {
+              const loadedTeams = res.data;
+              return {
+                ...current,
+                numTeams: loadedTeams.length,
+                generatedTeams: loadedTeams,
+                teams: buildTeamsFromGenerated(loadedTeams),
+              };
+            }
+            return current;
+          });
+        }
+      });
+    }
+
     return () => {
       cleanup();
+      cleanupSb();
     };
   }, []);
 
@@ -622,6 +679,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       isGameRunning: true, // Locks tabs 1 to 3!
       phase: 'discussion',
       currentRound: 1,
+      currentCollection: 1,
       teams: assignedTeams,
       rounds: [round1],
       submissions: [],
@@ -669,15 +727,45 @@ export function GameProvider({ children }: { children: ReactNode }) {
     }));
   };
 
-  const submitAnswer = (teamNumber: number, answer: string, pairedWithTeam?: number) => {
+  const setCurrentCollection = (collectionNumber: number) => {
+    const valid = Math.max(1, Math.min(3, collectionNumber));
+    updateAndBroadcast((s) => ({
+      ...s,
+      currentCollection: valid,
+      timerRemaining: s.timerDuration,
+      timerIsRunning: false,
+      timerFinished: false,
+    }));
+  };
+
+  const advanceToNextCollection = () => {
+    updateAndBroadcast((s) => {
+      const next = Math.min(3, s.currentCollection + 1);
+      return {
+        ...s,
+        currentCollection: next,
+        timerRemaining: s.timerDuration,
+        timerIsRunning: false,
+        timerFinished: false,
+      };
+    });
+  };
+
+  const submitAnswer = (teamNumber: number, answer: string, collectionNumber?: number) => {
     const now = new Date();
     const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
     updateAndBroadcast((s) => {
-      const existingSubmissions = s.submissions.filter((sub) => sub.teamNumber !== teamNumber);
+      const activeColl = collectionNumber ?? s.currentCollection;
+      const activeRound = s.currentRound;
+
+      const existingSubmissions = s.submissions.filter(
+        (sub) => !(sub.teamNumber === teamNumber && sub.roundNumber === activeRound && sub.collectionNumber === activeColl)
+      );
       const newSub: TeamSubmission = {
         teamNumber,
-        pairedWithTeam: pairedWithTeam ?? s.generatedTeams.find((g) => g.teamNumber === teamNumber)?.pairedWithTeam,
+        roundNumber: activeRound,
+        collectionNumber: activeColl,
         answer: answer.trim().toUpperCase(),
         submittedAt: Date.now(),
         timeFormatted,
@@ -763,6 +851,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       return {
         ...s,
         currentRound: nextRoundNum,
+        currentCollection: 1,
         phase: 'discussion',
         teams: assignedTeams,
         rounds: [...s.rounds, newRound],
@@ -834,6 +923,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       isGameRunning: false,
       phase: 'setup',
       currentRound: 0,
+      currentCollection: 1,
       rounds: [],
       participants: [],
       submissions: [],
@@ -866,6 +956,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
         pauseTimer,
         resetTimer,
         openVotingPhase,
+        setCurrentCollection,
+        advanceToNextCollection,
         submitAnswer,
         castVote,
         advanceToNextRound,

@@ -7,12 +7,10 @@ import {
   saveTeamsToDatabase,
   saveSingleTeamToDatabase,
   loadTeamsFromDatabase,
-  clearAllTeamsFromDatabase,
   saveRoundPlansToDatabase,
   isSupabaseConfigured,
   SUPABASE_SQL_SCHEMA,
 } from '@/lib/supabase';
-import { generate4LetterCode } from '@/store/gameStore';
 import { downloadTeamSlipsPdf } from '@/lib/pdfGenerator';
 
 type AdminTab = 'setup' | 'planner' | 'startup' | 'live';
@@ -159,11 +157,11 @@ function SqlSchemaModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => v
 function TeamSetupTab() {
   const { state, setNumTeams, updateTeamCode, regenerateAllCodes, setGeneratedTeams } = useGame();
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [showSqlModal, setShowSqlModal] = useState(false);
   const [saveStatus, setSaveStatus] = useState<{ loading: boolean; message: string; success?: boolean } | null>(null);
   const [loginUrl, setLoginUrl] = useState<string>(
     process.env.NEXT_PUBLIC_LOGIN_URL || ''
   );
-  const [schemaOpen, setSchemaOpen] = useState(false);
   const [dbSavedCodes, setDbSavedCodes] = useState<Record<number, string>>({});
   const [loadingFromDb, setLoadingFromDb] = useState(false);
   const [savingTeamNumber, setSavingTeamNumber] = useState<number | null>(null);
@@ -329,33 +327,6 @@ function TeamSetupTab() {
     });
   };
 
-  const [confirmEmptyOpen, setConfirmEmptyOpen] = useState(false);
-  const [emptyingTable, setEmptyingTable] = useState(false);
-
-  const handleEmptyTable = async () => {
-    setEmptyingTable(true);
-    const res = await clearAllTeamsFromDatabase();
-    if (res.success) {
-      setDbSavedCodes({});
-      setNumTeams(2);
-      setSaveStatus({
-        loading: false,
-        message: res.message,
-        success: true,
-      });
-      setTimeout(() => setSaveStatus(null), 4000);
-    } else {
-      setSaveStatus({
-        loading: false,
-        message: res.message,
-        success: false,
-      });
-      setTimeout(() => setSaveStatus(null), 4000);
-    }
-    setEmptyingTable(false);
-    setConfirmEmptyOpen(false);
-  };
-
   return (
     <div className="space-y-5">
       {/* Configuration Header Card */}
@@ -370,6 +341,15 @@ function TeamSetupTab() {
           <div className="flex items-center flex-wrap gap-2">
             <button
               type="button"
+              onClick={() => setShowSqlModal(true)}
+              title="View Supabase SQL schema"
+              className="bg-white border border-gray-200 hover:bg-gray-50 active:scale-95 text-gray-700 text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 transition shadow-xs cursor-pointer"
+            >
+              <span>📋</span>
+              <span>View SQL</span>
+            </button>
+            <button
+              type="button"
               onClick={handleManualSync}
               disabled={loadingFromDb || !isSupabaseConfigured}
               title="Fetch existing codes from Supabase"
@@ -377,16 +357,6 @@ function TeamSetupTab() {
             >
               <span>{loadingFromDb ? '⏳' : '🔄'}</span>
               <span>{loadingFromDb ? 'Syncing...' : 'Sync from DB'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmEmptyOpen(true)}
-              disabled={!isSupabaseConfigured || emptyingTable}
-              title="Permanently empty the groups table in Supabase"
-              className="bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 transition shadow-xs cursor-pointer disabled:opacity-40"
-            >
-              <span>🗑️</span>
-              <span>Empty Table</span>
             </button>
             <button
               type="button"
@@ -424,17 +394,11 @@ function TeamSetupTab() {
         {saveStatus && (
           <div
             className={`mt-3 p-3 rounded-xl text-xs font-medium flex items-center justify-between ${saveStatus.success
-                ? 'bg-green-50 text-green-800 border border-green-200'
-                : 'bg-amber-50 text-amber-800 border border-amber-200'
+              ? 'bg-green-50 text-green-800 border border-green-200'
+              : 'bg-amber-50 text-amber-800 border border-amber-200'
               }`}
           >
             <span>{saveStatus.message}</span>
-            <button
-              onClick={() => setSchemaOpen(true)}
-              className="underline text-[11px] font-bold hover:text-black ml-2 cursor-pointer"
-            >
-              View SQL Schema
-            </button>
           </div>
         )}
 
@@ -552,10 +516,10 @@ function TeamSetupTab() {
               <div
                 key={team.teamNumber}
                 className={`border rounded-xl p-3.5 transition ${isChanged
-                    ? 'border-amber-400 bg-amber-50/70 ring-2 ring-amber-300/60 shadow-xs'
-                    : isNew
-                      ? 'border-blue-200 bg-blue-50/40 hover:border-blue-300'
-                      : 'border-gray-200 bg-gray-50/60 hover:bg-white hover:border-gray-300'
+                  ? 'border-amber-400 bg-amber-50/70 ring-2 ring-amber-300/60 shadow-xs'
+                  : isNew
+                    ? 'border-blue-200 bg-blue-50/40 hover:border-blue-300'
+                    : 'border-gray-200 bg-gray-50/60 hover:bg-white hover:border-gray-300'
                   }`}
               >
                 <div className="flex items-center justify-between mb-2">
@@ -591,17 +555,12 @@ function TeamSetupTab() {
                   <div className="flex gap-1.5">
                     <input
                       type="text"
-                      maxLength={4}
+                      maxLength={6}
                       value={team.teamCode}
-                      onChange={(e) =>
-                        updateTeamCode(
-                          team.teamNumber,
-                          e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4)
-                        )
-                      }
+                      onChange={(e) => updateTeamCode(team.teamNumber, e.target.value)}
                       className={`w-full font-mono font-bold uppercase text-center text-sm border rounded-lg py-1 px-1 focus:outline-none focus:ring-1 ${isChanged
-                          ? 'border-amber-400 bg-white text-amber-950 focus:ring-amber-500'
-                          : 'border-gray-300 bg-white text-gray-900 focus:ring-gray-900'
+                        ? 'border-amber-400 bg-white text-amber-950 focus:ring-amber-500'
+                        : 'border-gray-300 bg-white text-gray-900 focus:ring-gray-900'
                         }`}
                     />
                     <button
@@ -609,10 +568,10 @@ function TeamSetupTab() {
                       onClick={() =>
                         updateTeamCode(
                           team.teamNumber,
-                          generate4LetterCode()
+                          Math.random().toString(36).substring(2, 6).toUpperCase()
                         )
                       }
-                      title="Regenerate single 4-letter code"
+                      title="Regenerate single code"
                       className="px-2 py-1 bg-gray-200 hover:bg-gray-300 rounded text-xs text-gray-700 cursor-pointer"
                     >
                       🎲
@@ -660,56 +619,65 @@ function TeamSetupTab() {
                     </button>
                   </div>
                 )}
+
               </div>
             );
           })}
         </div>
       </div>
 
-      {/* Confirmation Modal: Empty Groups Table in Supabase */}
-      {confirmEmptyOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-xl border border-rose-100">
-            <div className="w-12 h-12 bg-rose-100 rounded-full flex items-center justify-center text-rose-600 text-xl font-bold mb-3 mx-auto">
-              🗑️
-            </div>
-            <h3 className="text-base font-bold text-gray-900 text-center mb-1.5">
-              Empty Groups Table in Supabase?
-            </h3>
-            <p className="text-xs text-gray-500 text-center leading-relaxed mb-5">
-              This will permanently delete <strong>all team records and codes</strong> from the database table (<code className="font-mono bg-gray-100 px-1 py-0.5 rounded text-gray-700">game_teams</code>). This action cannot be undone.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmEmptyOpen(false)}
-                className="flex-1 border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-semibold py-2.5 rounded-lg transition cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleEmptyTable}
-                disabled={emptyingTable}
-                className="flex-1 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white text-xs font-semibold py-2.5 rounded-lg transition cursor-pointer disabled:bg-rose-400"
-              >
-                {emptyingTable ? 'Emptying...' : 'Yes, Empty Table'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <SqlSchemaModal isOpen={schemaOpen} onClose={() => setSchemaOpen(false)} />
+      {/* SQL Schema Modal */}
+      <SqlSchemaModal isOpen={showSqlModal} onClose={() => setShowSqlModal(false)} />
     </div>
   );
 }
 
 // ─── TAB 2: Round Planner ────────────────────────────────────────────────────
 
+function EyeIcon({ className = "w-4 h-4" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  );
+}
+
+function EyeOffIcon({ className = "w-4 h-4" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+      <line x1="1" y1="1" x2="23" y2="23" />
+    </svg>
+  );
+}
+
 function RoundPlannerTab() {
   const { state, setNumRounds, updateRoundPlanItem } = useGame();
   const [saveStatus, setSaveStatus] = useState<{ loading: boolean; message: string; success?: boolean } | null>(null);
+  // Default: hidden for all rounds
+  const [visibleRounds, setVisibleRounds] = useState<Record<number, boolean>>({});
+
+  const toggleRoundVisibility = (roundNumber: number) => {
+    setVisibleRounds((prev) => ({
+      ...prev,
+      [roundNumber]: !prev[roundNumber],
+    }));
+  };
+
+  const allRevealed = state.roundPlans.length > 0 && state.roundPlans.every((r) => !!visibleRounds[r.roundNumber]);
+
+  const toggleAllVisibility = () => {
+    if (allRevealed) {
+      setVisibleRounds({});
+    } else {
+      const next: Record<number, boolean> = {};
+      state.roundPlans.forEach((r) => {
+        next[r.roundNumber] = true;
+      });
+      setVisibleRounds(next);
+    }
+  };
 
   const handleSaveToSupabase = async () => {
     setSaveStatus({ loading: true, message: 'Saving round plans to Supabase table "round_plans"...' });
@@ -736,7 +704,24 @@ function RoundPlannerTab() {
             </p>
           </div>
           <div className="flex items-center gap-2">
-
+            <button
+              type="button"
+              onClick={toggleAllVisibility}
+              className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 transition shadow-xs cursor-pointer"
+              title={allRevealed ? "Hide all rounds" : "Reveal all rounds"}
+            >
+              {allRevealed ? (
+                <>
+                  <EyeOffIcon className="w-3.5 h-3.5 text-gray-500" />
+                  <span>Hide All</span>
+                </>
+              ) : (
+                <>
+                  <EyeIcon className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Reveal All</span>
+                </>
+              )}
+            </button>
             <button
               onClick={handleSaveToSupabase}
               disabled={saveStatus?.loading}
@@ -751,8 +736,8 @@ function RoundPlannerTab() {
         {saveStatus && (
           <div
             className={`mt-3 p-3 rounded-xl text-xs font-medium ${saveStatus.success
-                ? 'bg-green-50 text-green-800 border border-green-200'
-                : 'bg-amber-50 text-amber-800 border border-amber-200'
+              ? 'bg-green-50 text-green-800 border border-green-200'
+              : 'bg-amber-50 text-amber-800 border border-amber-200'
               }`}
           >
             {saveStatus.message}
@@ -791,70 +776,121 @@ function RoundPlannerTab() {
 
       {/* Rounds List */}
       <div className="space-y-3">
-        {state.roundPlans.map((roundItem, idx) => (
-          <div
-            key={roundItem.roundNumber}
-            className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs space-y-3"
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-gray-100">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-lg bg-gray-900 text-white font-bold text-xs flex items-center justify-center">
-                  R{roundItem.roundNumber}
-                </span>
-                <span className="font-bold text-sm text-gray-900">Round {roundItem.roundNumber}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-gray-500 font-medium">Imposters:</span>
-                <div className="flex items-center border border-gray-200 rounded-lg overflow-hidden bg-white">
+        {state.roundPlans.map((roundItem, idx) => {
+          const isVisible = !!visibleRounds[roundItem.roundNumber];
+
+          return (
+            <div
+              key={roundItem.roundNumber}
+              className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-gray-100">
+                <div className="flex items-center gap-2">
+                  <span className="w-7 h-7 rounded-lg bg-gray-900 text-white font-bold text-xs flex items-center justify-center">
+                    R{roundItem.roundNumber}
+                  </span>
+                  <span className="font-bold text-sm text-gray-900">Round {roundItem.roundNumber}</span>
+                  {!isVisible && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                      🔒 Hidden
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  {/* Imposters Count */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs text-gray-500 font-medium">Imposters:</span>
+                    <div className="flex items-center border border-gray-200 rounded-lg overflow-hidden bg-white">
+                      <button
+                        type="button"
+                        onClick={() => updateRoundPlanItem(idx, { numImposters: Math.max(1, roundItem.numImposters - 1) })}
+                        disabled={!isVisible || roundItem.numImposters <= 1}
+                        className="w-7 h-7 flex items-center justify-center text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-30 cursor-pointer"
+                        title={!isVisible ? "Reveal round to adjust imposter count" : "Decrease imposters"}
+                      >
+                        −
+                      </button>
+                      <span className="w-7 text-center font-bold text-xs text-gray-900 font-mono select-none">
+                        {isVisible ? roundItem.numImposters : '••'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => updateRoundPlanItem(idx, { numImposters: Math.min(3, roundItem.numImposters + 1) })}
+                        disabled={!isVisible || roundItem.numImposters >= 3}
+                        className="w-7 h-7 flex items-center justify-center text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-30 cursor-pointer"
+                        title={!isVisible ? "Reveal round to adjust imposter count" : "Increase imposters"}
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Eye Toggle Button */}
                   <button
                     type="button"
-                    onClick={() => updateRoundPlanItem(idx, { numImposters: Math.max(1, roundItem.numImposters - 1) })}
-                    disabled={roundItem.numImposters <= 1}
-                    className="w-7 h-7 flex items-center justify-center text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-30 cursor-pointer"
+                    onClick={() => toggleRoundVisibility(roundItem.roundNumber)}
+                    className={`flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg border transition cursor-pointer ${
+                      isVisible
+                        ? 'bg-gray-100 text-gray-700 border-gray-300 hover:bg-gray-200'
+                        : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                    }`}
+                    title={isVisible ? "Hide secret word, hint and imposter number" : "Show secret word, hint and imposter number"}
                   >
-                    −
-                  </button>
-                  <span className="w-6 text-center font-bold text-xs text-gray-900">{roundItem.numImposters}</span>
-                  <button
-                    type="button"
-                    onClick={() => updateRoundPlanItem(idx, { numImposters: Math.min(3, roundItem.numImposters + 1) })}
-                    disabled={roundItem.numImposters >= 3}
-                    className="w-7 h-7 flex items-center justify-center text-xs text-gray-600 hover:bg-gray-50 disabled:opacity-30 cursor-pointer"
-                  >
-                    +
+                    {isVisible ? (
+                      <>
+                        <EyeOffIcon className="w-3.5 h-3.5 text-gray-600" />
+                        <span>Hide</span>
+                      </>
+                    ) : (
+                      <>
+                        <EyeIcon className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Show</span>
+                      </>
+                    )}
                   </button>
                 </div>
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">
-                  Secret Word (for Hunters)
-                </label>
-                <input
-                  type="text"
-                  value={roundItem.word}
-                  onChange={(e) => updateRoundPlanItem(idx, { word: e.target.value.toUpperCase() })}
-                  placeholder="e.g. MICROCONTROLLER"
-                  className="w-full font-mono uppercase font-bold text-sm border border-gray-200 text-gray-500 rounded-lg px-3 py-2 bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">
-                  Imposter Hint (only imposter receives this)
-                </label>
-                <input
-                  type="text"
-                  value={roundItem.hint}
-                  onChange={(e) => updateRoundPlanItem(idx, { hint: e.target.value })}
-                  placeholder="e.g. It controls small things intelligently"
-                  className="w-full text-sm border text-gray-500 border-gray-200 rounded-lg px-3 py-2 bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-gray-600">
+                      Secret Word (for Hunters)
+                    </label>
+                    {!isVisible && (
+                      <span className="text-[10px] text-gray-400 font-mono">Hidden</span>
+                    )}
+                  </div>
+                  <input
+                    type={isVisible ? "text" : "password"}
+                    value={roundItem.word}
+                    onChange={(e) => updateRoundPlanItem(idx, { word: e.target.value.toUpperCase() })}
+                    placeholder={isVisible ? "e.g. MICROCONTROLLER" : "••••••••••••"}
+                    className="w-full font-mono uppercase font-bold text-sm border border-gray-200 text-gray-800 rounded-lg px-3 py-2 bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-gray-600">
+                      Imposter Hint (only imposter receives this)
+                    </label>
+                    {!isVisible && (
+                      <span className="text-[10px] text-gray-400 font-mono">Hidden</span>
+                    )}
+                  </div>
+                  <input
+                    type={isVisible ? "text" : "password"}
+                    value={roundItem.hint}
+                    onChange={(e) => updateRoundPlanItem(idx, { hint: e.target.value })}
+                    placeholder={isVisible ? "e.g. It controls small things intelligently" : "••••••••••••"}
+                    className="w-full text-sm border text-gray-800 border-gray-200 rounded-lg px-3 py-2 bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
+                  />
+                </div>
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
     </div>
@@ -961,8 +997,8 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
               <div
                 key={team.teamNumber}
                 className={`border rounded-xl p-4 transition ${isLogged
-                    ? 'border-green-300 bg-green-50/40 shadow-xs'
-                    : 'border-gray-200 bg-gray-50/50 opacity-80'
+                  ? 'border-green-300 bg-green-50/40 shadow-xs'
+                  : 'border-gray-200 bg-gray-50/50 opacity-80'
                   }`}
               >
                 <div className="flex items-center justify-between mb-2">
@@ -1016,6 +1052,8 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
     pauseTimer,
     resetTimer,
     openVotingPhase,
+    setCurrentCollection,
+    advanceToNextCollection,
     advanceToNextRound,
     revealWinnerAndFinish,
   } = useGame();
@@ -1095,6 +1133,107 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
         </div>
       </div>
 
+      {/* WORD GATHERING / MULTI-COLLECTION MODERATOR CONTROLS */}
+      <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-purple-700 bg-purple-100 px-2.5 py-0.5 rounded-full">
+                Word Collection Process
+              </span>
+              <span className="text-[11px] font-medium text-gray-500">
+                Max 3 words per clue
+              </span>
+            </div>
+            <h3 className="text-base font-extrabold text-gray-900 mt-1">
+              Active Moderation: <span className="text-purple-700">Collection {state.currentCollection}</span> of 3
+            </h3>
+            <p className="text-xs text-gray-400">
+              Each round has 3 word-gathering loops. Select a collection below or advance to the next loop when ready.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {state.currentCollection < 3 ? (
+              <button
+                type="button"
+                onClick={() => advanceToNextCollection()}
+                className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer active:scale-95"
+              >
+                <span>Advance to Collection {state.currentCollection + 1}</span>
+                <span>→</span>
+              </button>
+            ) : (
+              <span className="text-xs font-bold text-purple-700 bg-purple-50 border border-purple-200 px-3 py-1.5 rounded-lg">
+                ✓ Collection 3 (Final Loop)
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Collection Selector Buttons */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {[1, 2, 3].map((colNum) => {
+            const isActive = state.currentCollection === colNum;
+            const subsForCol = state.submissions.filter(
+              (s) => s.roundNumber === state.currentRound && s.collectionNumber === colNum
+            );
+            const isComplete = state.teams.length > 0 && subsForCol.length >= state.teams.length;
+
+            return (
+              <button
+                key={colNum}
+                type="button"
+                onClick={() => setCurrentCollection(colNum)}
+                className={`p-3.5 rounded-xl border text-left transition flex items-center justify-between cursor-pointer ${
+                  isActive
+                    ? 'border-purple-600 bg-purple-50/80 shadow-xs ring-2 ring-purple-600/20'
+                    : 'border-gray-200 hover:border-gray-300 bg-gray-50/60 hover:bg-gray-100/60'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`w-8 h-8 rounded-lg text-xs font-black flex items-center justify-center ${
+                      isActive ? 'bg-purple-600 text-white shadow-xs' : 'bg-gray-200 text-gray-700'
+                    }`}
+                  >
+                    {colNum}
+                  </span>
+                  <div>
+                    <p className={`text-xs font-bold ${isActive ? 'text-purple-950 font-black' : 'text-gray-800'}`}>
+                      Collection {colNum}
+                    </p>
+                    <p className="text-[10px] text-gray-500 font-mono">
+                      {subsForCol.length} / {state.teams.length} submitted
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  {isActive ? (
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-200 text-purple-800">
+                      Active
+                    </span>
+                  ) : isComplete ? (
+                    <span className="text-[10px] font-bold text-green-700 bg-green-100 px-2 py-0.5 rounded-full">
+                      ✓ Done
+                    </span>
+                  ) : subsForCol.length > 0 ? (
+                    <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
+                      {subsForCol.length} subs
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full">
+                      Pending
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Countdown Timer with Bell Sound & Next Button */}
       <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -1109,10 +1248,10 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
             {/* Timer digits */}
             <div
               className={`font-mono text-3xl font-black px-4 py-2 rounded-xl border ${state.timerRemaining === 0
-                  ? 'bg-red-50 text-red-600 border-red-300'
-                  : state.timerIsRunning
-                    ? 'bg-blue-50 text-blue-900 border-blue-200 animate-pulse'
-                    : 'bg-gray-50 text-gray-700 border-gray-200'
+                ? 'bg-red-50 text-red-600 border-red-300'
+                : state.timerIsRunning
+                  ? 'bg-blue-50 text-blue-900 border-blue-200 animate-pulse'
+                  : 'bg-gray-50 text-gray-700 border-gray-200'
                 }`}
             >
               {formatTime(state.timerRemaining)}
@@ -1174,18 +1313,24 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
         )}
       </div>
 
-      {/* TEAM TIME UPDATES & ANSWER SUBMISSIONS (NO IMPOSTER REVEALED HERE!) */}
+      {/* TEAM CLUE SUBMISSIONS ACROSS COLLECTIONS (NO IMPOSTER REVEALED HERE!) */}
       <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs">
-        <div className="flex items-center justify-between mb-3">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 mb-4">
           <div>
-            <h3 className="text-sm font-bold text-gray-900">Team Answer Submissions</h3>
+            <h3 className="text-sm font-bold text-gray-900">Team Clue Submissions (Collections 1 – 3)</h3>
             <p className="text-xs text-gray-400">
-              Live updates of teams and their respective submission times. (Imposters remain hidden here).
+              Live updates of teams and their respective clues (up to 3 words) with timestamps. Imposters remain strictly hidden here.
             </p>
           </div>
-          <span className="text-xs font-bold bg-gray-100 text-gray-700 px-2.5 py-1 rounded-full">
-            {state.submissions.length} / {state.teams.length} submitted
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold bg-purple-100 text-purple-800 px-3 py-1 rounded-full">
+              Collection {state.currentCollection}: {
+                state.submissions.filter(
+                  (s) => s.roundNumber === state.currentRound && s.collectionNumber === state.currentCollection
+                ).length
+              } / {state.teams.length} submitted
+            </span>
+          </div>
         </div>
 
         {state.teams.length === 0 ? (
@@ -1196,36 +1341,86 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
               <thead>
                 <tr className="border-b border-gray-200 text-gray-400 uppercase text-[10px] tracking-wider">
                   <th className="py-2.5 px-3">Team Number</th>
-                  <th className="py-2.5 px-3">Submitted Answer / Clue</th>
-                  <th className="py-2.5 px-3">Submission Time</th>
-                  <th className="py-2.5 px-3">Status</th>
+                  <th className={`py-2.5 px-3 ${state.currentCollection === 1 ? 'bg-purple-50 text-purple-900 font-bold' : ''}`}>
+                    Collection 1
+                  </th>
+                  <th className={`py-2.5 px-3 ${state.currentCollection === 2 ? 'bg-purple-50 text-purple-900 font-bold' : ''}`}>
+                    Collection 2
+                  </th>
+                  <th className={`py-2.5 px-3 ${state.currentCollection === 3 ? 'bg-purple-50 text-purple-900 font-bold' : ''}`}>
+                    Collection 3
+                  </th>
+                  <th className="py-2.5 px-3 text-right">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {state.teams.map((team) => {
-                  const submission = state.submissions.find((s) => s.teamNumber === team.id);
+                  const sub1 = state.submissions.find(
+                    (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 1
+                  );
+                  const sub2 = state.submissions.find(
+                    (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 2
+                  );
+                  const sub3 = state.submissions.find(
+                    (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 3
+                  );
+
+                  const activeSub =
+                    state.currentCollection === 1 ? sub1 : state.currentCollection === 2 ? sub2 : sub3;
 
                   return (
                     <tr key={team.id} className="hover:bg-gray-50/50">
-                      <td className="py-3 px-3 font-bold text-gray-900">
+                      <td className="py-3 px-3 font-bold text-gray-900 whitespace-nowrap">
                         <span className="w-6 h-6 inline-flex items-center justify-center bg-gray-900 text-white rounded-md text-[11px] mr-2">
                           {team.id}
                         </span>
                         {team.name}
                       </td>
-                      <td className="py-3 px-3 font-mono font-bold text-gray-800">
-                        {submission ? submission.answer : <span className="text-gray-300 font-normal italic">Waiting for answer...</span>}
+
+                      {/* Collection 1 Clue */}
+                      <td className={`py-3 px-3 ${state.currentCollection === 1 ? 'bg-purple-50/40' : ''}`}>
+                        {sub1 ? (
+                          <div>
+                            <span className="font-mono font-bold text-gray-900 block">{sub1.answer}</span>
+                            <span className="text-[10px] font-mono text-gray-400">{sub1.timeFormatted}</span>
+                          </div>
+                        ) : (
+                          <span className="text-gray-300 font-normal italic">—</span>
+                        )}
                       </td>
-                      <td className="py-3 px-3 text-gray-500 font-mono text-[11px]">
-                        {submission ? submission.timeFormatted : '—'}
+
+                      {/* Collection 2 Clue */}
+                      <td className={`py-3 px-3 ${state.currentCollection === 2 ? 'bg-purple-50/40' : ''}`}>
+                        {sub2 ? (
+                          <div>
+                            <span className="font-mono font-bold text-gray-900 block">{sub2.answer}</span>
+                            <span className="text-[10px] font-mono text-gray-400">{sub2.timeFormatted}</span>
+                          </div>
+                        ) : (
+                          <span className="text-gray-300 font-normal italic">—</span>
+                        )}
                       </td>
-                      <td className="py-3 px-3">
-                        {submission ? (
+
+                      {/* Collection 3 Clue */}
+                      <td className={`py-3 px-3 ${state.currentCollection === 3 ? 'bg-purple-50/40' : ''}`}>
+                        {sub3 ? (
+                          <div>
+                            <span className="font-mono font-bold text-gray-900 block">{sub3.answer}</span>
+                            <span className="text-[10px] font-mono text-gray-400">{sub3.timeFormatted}</span>
+                          </div>
+                        ) : (
+                          <span className="text-gray-300 font-normal italic">—</span>
+                        )}
+                      </td>
+
+                      {/* Active Status */}
+                      <td className="py-3 px-3 text-right whitespace-nowrap">
+                        {activeSub ? (
                           <span className="bg-green-100 text-green-700 px-2 py-0.5 rounded-full font-bold text-[10px]">
                             ✓ Submitted
                           </span>
                         ) : (
-                          <span className="bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full font-medium text-[10px]">
+                          <span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-medium text-[10px]">
                             ⏳ Pending
                           </span>
                         )}
@@ -1498,10 +1693,10 @@ export default function AdminPage() {
               onClick={() => handleTabClick(tab.id)}
               disabled={tab.locked}
               className={`px-4 py-3.5 text-xs font-bold border-b-2 whitespace-nowrap transition-colors flex items-center gap-1.5 ${isCurrent
-                  ? 'border-gray-900 text-gray-900'
-                  : tab.locked
-                    ? 'border-transparent text-gray-300 cursor-not-allowed'
-                    : 'border-transparent text-gray-400 hover:text-gray-700 cursor-pointer'
+                ? 'border-gray-900 text-gray-900'
+                : tab.locked
+                  ? 'border-transparent text-gray-300 cursor-not-allowed'
+                  : 'border-transparent text-gray-400 hover:text-gray-700 cursor-pointer'
                 }`}
             >
               {tab.locked && <span>🔒</span>}
