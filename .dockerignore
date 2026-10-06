@@ -1,0 +1,16 @@
+node_modules
+.next
+.git
+.gitignore
+.env*.local
+.env
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.vercel
+README.md
+GCP_DEPLOY_GUIDE.md
+deploy-gcp.ps1
+deploy-gcp.sh
+
