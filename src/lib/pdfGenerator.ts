@@ -128,18 +128,10 @@ export function downloadTeamSlipsPdf(
     doc.text(`2. Select Team #${team.teamNumber} & enter code: ${team.teamCode}`, x + 5, textStartY + 3.8);
     doc.text('3. Keep your screen open and wait for host to start.', x + 5, textStartY + 7.6);
 
-    // 6. Pairing & Cut Note
-    if (team.pairedWithTeam) {
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(6.5);
-      doc.setTextColor(37, 99, 235);
-      doc.text(`Collaborator: Team ${team.pairedWithTeam}`, x + 5, textStartY + 12);
-    }
-
+    // 6. Cut Note
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(5.5);
     doc.setTextColor(156, 163, 175);
-    doc.text('✂ Cut along dashed line to hand out', x + slipWidth - 5, y + slipHeight - 2.5, { align: 'right' });
   });
 
   const timestamp = new Date().toISOString().slice(0, 10);

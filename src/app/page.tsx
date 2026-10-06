@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useGame } from "@/store/gameContext";
 
 const steps = [
     ["01", "Join", "Pick your table and sign in to your group."],
@@ -13,6 +15,7 @@ const steps = [
 
 export default function Home() {
     const router = useRouter();
+    const { state, registerParticipant } = useGame();
     const [joinOpen, setJoinOpen] = useState(false);
     const [teamCode, setTeamCode] = useState("");
     const [teamNumber, setTeamNumber] = useState("");
@@ -30,6 +33,23 @@ export default function Home() {
             setMessage("Enter a valid 4-letter team code.");
             return;
         }
+
+        if (number > state.numTeams) {
+            setMessage(`Table / Team ${number} does not exist. (Teams 1 to ${state.numTeams} available).`);
+            return;
+        }
+
+        const targetTeam = state.generatedTeams.find((t) => t.teamNumber === number);
+        const isValid =
+            (targetTeam && targetTeam.teamCode.toUpperCase() === code) ||
+            (state.gameCode && state.gameCode.toUpperCase() === code);
+
+        if (!isValid) {
+            setMessage(`Invalid code for Team ${number}. Please check your team's printed login slip.`);
+            return;
+        }
+
+        registerParticipant(number, code);
 
         sessionStorage.setItem(
             "imposter-team",
@@ -96,6 +116,9 @@ export default function Home() {
                     </span>
                 </a>
                 <nav className="nav" aria-label="Main navigation">
+                    <Link href="/admin" className="text-xs font-bold text-gray-700 hover:text-black py-2 px-3 rounded-lg border border-gray-300 hover:bg-gray-50 transition">
+                        Host Admin ⚙
+                    </Link>
                     <button className="button" onClick={() => setJoinOpen(true)}>
                         Join a game <span aria-hidden="true">↗</span>
                     </button>
