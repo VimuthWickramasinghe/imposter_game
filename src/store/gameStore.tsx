@@ -552,26 +552,28 @@ export function GameProvider({ children }: { children: ReactNode }) {
   // ─── TAB 3: Lobby & Player Monitoring Actions ──────────────────────────────
 
   const registerParticipant = (teamNumber: number, code: string, playerName?: string): boolean => {
-    const targetTeam = state.generatedTeams.find((t) => t.teamNumber === teamNumber);
-    // Allow either the team-specific code or master room code
-    const isCodeValid =
-      (targetTeam && targetTeam.teamCode.toUpperCase() === code.toUpperCase()) ||
-      (state.gameCode && state.gameCode.toUpperCase() === code.toUpperCase());
+    // Block registration if game has already started
+    if (state.isGameRunning || state.phase !== 'setup' || state.currentRound > 0) {
+      return false;
+    }
 
-    if (!isCodeValid) return false;
+    updateAndBroadcast((s) => {
+      if (s.isGameRunning || s.phase !== 'setup' || s.currentRound > 0) {
+        return s;
+      }
+      const count = s.participants.filter((p) => p.teamNumber === teamNumber).length + 1;
+      const newParticipant: Participant = {
+        id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        teamNumber,
+        playerName: playerName || `Player ${count}`,
+        joinedAt: Date.now(),
+      };
 
-    const count = state.participants.filter((p) => p.teamNumber === teamNumber).length + 1;
-    const newParticipant: Participant = {
-      id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      teamNumber,
-      playerName: playerName || `Player ${count}`,
-      joinedAt: Date.now(),
-    };
-
-    updateAndBroadcast((s) => ({
-      ...s,
-      participants: [...s.participants, newParticipant],
-    }));
+      return {
+        ...s,
+        participants: [...s.participants, newParticipant],
+      };
+    });
     return true;
   };
 

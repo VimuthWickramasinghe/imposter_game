@@ -1,18 +1,213 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useGame } from "@/store/gameContext";
+import { loadTeamsFromDatabase } from "@/lib/supabase";
+import type { TeamSubmission } from "@/store/gameStore";
 
 type TeamEntry = {
     teamNumber: number;
     teamCode: string;
 };
 
+export type ClueWarningType = 'duplicate' | 'secret_word' | 'hint_word';
+
+export interface ClueWarning {
+    type: ClueWarningType;
+    word: string;
+    detail: string;
+    source?: string;
+}
+
+const STOP_WORDS = new Set([
+    'A', 'AN', 'THE', 'AND', 'OR', 'BUT', 'NOR', 'SO', 'YET',
+    'IN', 'ON', 'AT', 'TO', 'FOR', 'WITH', 'BY', 'FROM', 'OF', 'ABOUT', 'AS', 'INTO', 'LIKE', 'THROUGH', 'AFTER', 'OVER', 'BETWEEN', 'OUT', 'AGAINST', 'DURING', 'WITHOUT', 'BEFORE', 'UNDER', 'AROUND', 'AMONG',
+    'IS', 'AM', 'ARE', 'WAS', 'WERE', 'BE', 'BEEN', 'BEING',
+    'IT', 'ITS', 'THIS', 'THAT', 'THESE', 'THOSE',
+    'HE', 'SHE', 'THEY', 'WE', 'YOU', 'I', 'ME', 'HIM', 'HER', 'US', 'THEM',
+    'MY', 'YOUR', 'HIS', 'THEIR', 'OUR',
+]);
+
+function extractTokens(text: string): string[] {
+    if (!text) return [];
+    return text
+        .toUpperCase()
+        .replace(/[^A-Z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0);
+}
+
+function checkClueWarnings({
+    input,
+    submissions,
+    currentRound,
+    currentCollection,
+    myTeamNumber,
+    secretWord,
+    hintText,
+}: {
+    input: string;
+    submissions: TeamSubmission[];
+    currentRound: number;
+    currentCollection: number;
+    myTeamNumber: number;
+    secretWord: string;
+    hintText: string;
+}): ClueWarning[] {
+    const warnings: ClueWarning[] = [];
+    const tokens = extractTokens(input);
+    if (tokens.length === 0) return warnings;
+
+    const cleanInput = tokens.join(' ');
+
+    // 1. DUPLICATE CHECK: against any submissions in the current round
+    // Exclude the team's current submission in this active collection (since they might be editing)
+    const otherSubmissions = submissions.filter(
+        (s) =>
+            s.roundNumber === currentRound &&
+            !(s.teamNumber === myTeamNumber && s.collectionNumber === currentCollection)
+    );
+
+    const duplicateWordsFound = new Set<string>();
+
+    for (const sub of otherSubmissions) {
+        const subTokens = extractTokens(sub.answer);
+        const subAnswerClean = subTokens.join(' ');
+        const isOtherTeam = sub.teamNumber !== myTeamNumber;
+
+        // Exact full-clue match
+        if (cleanInput === subAnswerClean) {
+            warnings.push({
+                type: 'duplicate',
+                word: cleanInput,
+                source: isOtherTeam
+                    ? `Table ${sub.teamNumber} (Collection ${sub.collectionNumber})`
+                    : `Your Table (Collection ${sub.collectionNumber})`,
+                detail: isOtherTeam
+                    ? `This exact clue was already entered by Table ${sub.teamNumber} in Collection ${sub.collectionNumber}.`
+                    : `Your table already used this exact clue in Collection ${sub.collectionNumber}.`,
+            });
+            tokens.forEach((t) => duplicateWordsFound.add(t));
+            break;
+        }
+
+        // Token match
+        for (const token of tokens) {
+            if (STOP_WORDS.has(token) || token.length < 2 || duplicateWordsFound.has(token)) {
+                continue;
+            }
+
+            const matchedSubToken = subTokens.find((st) => {
+                if (st === token) return true;
+                if (token.length >= 4 && st.length >= 4) {
+                    return token.includes(st) || st.includes(token);
+                }
+                return false;
+            });
+
+            if (matchedSubToken) {
+                duplicateWordsFound.add(token);
+                warnings.push({
+                    type: 'duplicate',
+                    word: token,
+                    source: isOtherTeam
+                        ? `Table ${sub.teamNumber} (Collection ${sub.collectionNumber})`
+                        : `Your Table (Collection ${sub.collectionNumber})`,
+                    detail: isOtherTeam
+                        ? `The word "${token}" was already entered by Table ${sub.teamNumber} in Collection ${sub.collectionNumber} ("${sub.answer}").`
+                        : `Your table already used "${token}" in Collection ${sub.collectionNumber} ("${sub.answer}").`,
+                });
+            }
+        }
+    }
+
+    // 2. SECRET WORD CHECK: if secret word is given for this round
+    if (secretWord) {
+        const cleanSecretWord = secretWord.toUpperCase().trim();
+        const secretTokens = extractTokens(cleanSecretWord);
+        const secretWordsFound = new Set<string>();
+
+        if (cleanInput.includes(cleanSecretWord) || (cleanSecretWord.length >= 4 && cleanSecretWord.includes(cleanInput))) {
+            warnings.push({
+                type: 'secret_word',
+                word: cleanSecretWord,
+                source: cleanSecretWord,
+                detail: `Your clue directly contains the secret word ("${cleanSecretWord}"). Revealing it directly gives away the answer to the imposter!`,
+            });
+            tokens.forEach((t) => secretWordsFound.add(t));
+        } else {
+            for (const token of tokens) {
+                if (STOP_WORDS.has(token) || token.length < 3 || secretWordsFound.has(token)) {
+                    continue;
+                }
+
+                const matchesSecretToken = secretTokens.some((st) => {
+                    if (st === token) return true;
+                    if (token.length >= 4 && st.length >= 4) {
+                        return token.includes(st) || st.includes(token);
+                    }
+                    return false;
+                });
+
+                const matchesSecretWordDirectly =
+                    cleanSecretWord.length >= 3 &&
+                    (token === cleanSecretWord ||
+                        (token.length >= 4 && cleanSecretWord.includes(token)) ||
+                        (cleanSecretWord.length >= 4 && token.includes(cleanSecretWord)));
+
+                if (matchesSecretToken || matchesSecretWordDirectly) {
+                    secretWordsFound.add(token);
+                    warnings.push({
+                        type: 'secret_word',
+                        word: token,
+                        source: cleanSecretWord,
+                        detail: `The word "${token}" is included in the secret word that was given ("${cleanSecretWord}"). Be careful not to reveal it!`,
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. HINT CHECK: if round hint is present
+    if (hintText) {
+        const cleanHint = hintText.toUpperCase().trim();
+        const hintTokens = extractTokens(cleanHint).filter((t) => !STOP_WORDS.has(t) && t.length >= 3);
+        const hintWordsFound = new Set<string>();
+
+        for (const token of tokens) {
+            if (STOP_WORDS.has(token) || token.length < 3 || hintWordsFound.has(token)) {
+                continue;
+            }
+
+            const matchedHintToken = hintTokens.find((ht) => {
+                if (ht === token) return true;
+                if (token.length >= 4 && ht.length >= 4) {
+                    return token.includes(ht) || ht.includes(token);
+                }
+                return false;
+            });
+
+            if (matchedHintToken) {
+                hintWordsFound.add(token);
+                warnings.push({
+                    type: 'hint_word',
+                    word: token,
+                    source: cleanHint,
+                    detail: `The word "${token}" is included in the round's hint ("${cleanHint}"). Using hint words directly may look suspicious or reveal clues!`,
+                });
+            }
+        }
+    }
+
+    return warnings;
+}
+
 function getStoredTeam(): TeamEntry | null {
     if (typeof window === "undefined") return null;
     try {
-        const storedEntry = sessionStorage.getItem("imposter-team");
+        const storedEntry = sessionStorage.getItem("imposter-team") || localStorage.getItem("imposter-team");
         if (storedEntry) {
             const entry: unknown = JSON.parse(storedEntry);
             if (
@@ -35,15 +230,49 @@ function getStoredTeam(): TeamEntry | null {
 }
 
 export default function ParticipantsPage() {
-    const { state, castVote, submitAnswer } = useGame();
-    const [team] = useState<TeamEntry | null>(getStoredTeam);
+    const { state, castVote, submitAnswer, setGeneratedTeams } = useGame();
+    const [team, setTeam] = useState<TeamEntry | null>(getStoredTeam);
     const [submittedWord, setSubmittedWord] = useState("");
     const [clueError, setClueError] = useState<string | null>(null);
     const [selectedVote, setSelectedVote] = useState<number | null>(null);
+    const [showWarningModal, setShowWarningModal] = useState(false);
+    const [pendingWarnings, setPendingWarnings] = useState<ClueWarning[]>([]);
 
+    // Sync stored team from storage on mount
+    useEffect(() => {
+        const stored = getStoredTeam();
+        if (stored) {
+            setTeam(stored);
+        }
+    }, []);
+
+    // If local state only has dummy teams, load real teams from Supabase
+    useEffect(() => {
+        if (state.generatedTeams.length <= 4) {
+            loadTeamsFromDatabase().then((res) => {
+                if (res.success && res.data.length > 0) {
+                    setGeneratedTeams(res.data);
+                }
+            });
+        }
+    }, [state.generatedTeams.length, setGeneratedTeams]);
+
+    const isGameStarted = state.isGameRunning || state.phase !== 'setup' || state.currentRound > 0;
     const myTeam = team ? state.teams.find((t) => t.id === team.teamNumber) : null;
     const currentRound = state.rounds[state.currentRound - 1];
     const hasVoted = myTeam?.votedFor !== null && myTeam?.votedFor !== undefined;
+
+    const activeSecretWord =
+        myTeam?.word ||
+        currentRound?.word ||
+        state.roundPlans.find((r) => r.roundNumber === state.currentRound)?.word ||
+        "";
+
+    const activeHintText =
+        myTeam?.hint ||
+        currentRound?.hint ||
+        state.roundPlans.find((r) => r.roundNumber === state.currentRound)?.hint ||
+        "";
 
     // Submissions for this team in the active round
     const teamRoundSubmissions = team
@@ -62,6 +291,30 @@ export default function ParticipantsPage() {
     const wordTokens = submittedWord.trim() ? submittedWord.trim().split(/\s+/).filter(Boolean) : [];
     const wordCount = wordTokens.length;
 
+    // Live validation warnings as participant types
+    const liveWarnings =
+        submittedWord.trim().length >= 2
+            ? checkClueWarnings({
+                  input: submittedWord,
+                  submissions: state.submissions,
+                  currentRound: state.currentRound,
+                  currentCollection: state.currentCollection,
+                  myTeamNumber: team?.teamNumber ?? 0,
+                  secretWord: activeSecretWord,
+                  hintText: activeHintText,
+              })
+            : [];
+
+    const executeSubmitClue = () => {
+        if (!team) return;
+        const tokens = submittedWord.trim().split(/\s+/).filter(Boolean);
+        submitAnswer(team.teamNumber, tokens.join(" ").toUpperCase(), state.currentCollection);
+        setSubmittedWord("");
+        setShowWarningModal(false);
+        setPendingWarnings([]);
+        setClueError(null);
+    };
+
     const handleWordSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (!team) return;
@@ -77,8 +330,25 @@ export default function ParticipantsPage() {
         }
 
         setClueError(null);
-        submitAnswer(team.teamNumber, tokens.join(" ").toUpperCase(), state.currentCollection);
-        setSubmittedWord("");
+
+        // Check for any warnings before submitting
+        const warnings = checkClueWarnings({
+            input: submittedWord,
+            submissions: state.submissions,
+            currentRound: state.currentRound,
+            currentCollection: state.currentCollection,
+            myTeamNumber: team.teamNumber,
+            secretWord: activeSecretWord,
+            hintText: activeHintText,
+        });
+
+        if (warnings.length > 0) {
+            setPendingWarnings(warnings);
+            setShowWarningModal(true);
+            return;
+        }
+
+        executeSubmitClue();
     };
 
     return (
@@ -95,11 +365,16 @@ export default function ParticipantsPage() {
                 .card-box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0}
             `}</style>
 
-            {!team ? (
+            {!team || (!myTeam && isGameStarted) ? (
                 <section className="participant-panel" aria-labelledby="participant-title">
-                    <p className="participant-label">Player check-in</p>
-                    <h1 id="participant-title">Join through the game page</h1>
-                    <p className="participant-copy">Enter your team number and 4-letter code to continue.</p>
+                    <div className="participant-mark" style={{ background: '#ef4444', color: '#fff' }}>🔒</div>
+                    <p className="participant-label text-red-600">Access Restricted</p>
+                    <h1 id="participant-title">Game in Progress</h1>
+                    <p className="participant-copy">
+                        {team
+                            ? `Table ${team.teamNumber} was not checked in before the game started. Late entry is not permitted.`
+                            : "The game has already started. New participants cannot join after start."}
+                    </p>
                     <Link className="participant-link" href="/">Back to the game page</Link>
                 </section>
             ) : state.phase === 'setup' || state.phase === 'round-start' ? (
@@ -217,6 +492,27 @@ export default function ParticipantsPage() {
                                 {activeCollectionSubmission ? 'Update' : 'Submit'}
                             </button>
                         </div>
+
+                        {/* Inline live warning alert if clue has issues */}
+                        {liveWarnings.length > 0 && (
+                            <div className="mt-2.5 p-3 bg-amber-50 border border-amber-300 rounded-xl text-left space-y-1.5 animate-in fade-in">
+                                <div className="flex items-center gap-1.5 text-amber-900 font-bold text-xs">
+                                    <span>⚠️</span>
+                                    <span>Notice ({liveWarnings.length} {liveWarnings.length === 1 ? 'warning' : 'warnings'})</span>
+                                </div>
+                                <ul className="space-y-1 text-[11px] text-amber-800">
+                                    {liveWarnings.map((w, idx) => (
+                                        <li key={idx} className="flex items-start gap-1.5">
+                                            <span className="font-bold text-amber-600">•</span>
+                                            <span>{w.detail}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                                <p className="text-[10px] text-amber-700 font-medium pt-1 border-t border-amber-200">
+                                    You will be asked to confirm before submitting.
+                                </p>
+                            </div>
+                        )}
 
                         {clueError ? (
                             <p className="text-[11px] text-red-600 font-semibold mt-1.5">{clueError}</p>
@@ -345,6 +641,75 @@ export default function ParticipantsPage() {
                     </div>
                     <Link className="participant-link" href="/">Back to Home</Link>
                 </section>
+            )}
+
+            {/* Clue Warning Confirmation Modal */}
+            {showWarningModal && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="warning-modal-title"
+                >
+                    <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-amber-300 text-left">
+                        <div className="flex items-center gap-2 mb-3">
+                            <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center text-xl text-amber-600 font-bold shrink-0">
+                                ⚠️
+                            </div>
+                            <div>
+                                <h3 id="warning-modal-title" className="text-base font-black text-gray-900 leading-tight">
+                                    Check Before Submitting
+                                </h3>
+                                <p className="text-[11px] text-gray-500">
+                                    Potential issues detected with clue &quot;{submittedWord.trim().toUpperCase()}&quot;
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="space-y-2 max-h-56 overflow-y-auto my-3 pr-1">
+                            {pendingWarnings.map((warn, index) => (
+                                <div
+                                    key={index}
+                                    className={`p-2.5 rounded-lg border text-xs ${
+                                        warn.type === 'secret_word'
+                                            ? 'bg-red-50 border-red-200 text-red-900'
+                                            : warn.type === 'hint_word'
+                                            ? 'bg-orange-50 border-orange-200 text-orange-900'
+                                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                                    }`}
+                                >
+                                    <div className="flex items-center gap-1 font-bold text-[11px] mb-0.5">
+                                        {warn.type === 'secret_word' && <span>🎯 Secret Word Conflict</span>}
+                                        {warn.type === 'hint_word' && <span>💡 Hint Word Match</span>}
+                                        {warn.type === 'duplicate' && <span>🔁 Already Entered</span>}
+                                    </div>
+                                    <p className="text-[11px] leading-relaxed">{warn.detail}</p>
+                                </div>
+                            ))}
+                        </div>
+
+                        <p className="text-[11px] text-gray-500 mb-4">
+                            Are you sure you want to proceed with this clue, or would you like to edit it?
+                        </p>
+
+                        <div className="flex gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setShowWarningModal(false)}
+                                className="flex-1 py-2.5 px-3 bg-gray-100 hover:bg-gray-200 active:bg-gray-300 text-gray-800 rounded-xl text-xs font-bold transition cursor-pointer"
+                            >
+                                ✏️ Change Clue
+                            </button>
+                            <button
+                                type="button"
+                                onClick={executeSubmitClue}
+                                className="flex-1 py-2.5 px-3 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+                            >
+                                Submit Anyway →
+                            </button>
+                        </div>
+                    </div>
+                </div>
             )}
         </main>
     );

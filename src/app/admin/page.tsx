@@ -1048,9 +1048,6 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
 function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
   const {
     state,
-    startTimer,
-    pauseTimer,
-    resetTimer,
     openVotingPhase,
     setCurrentCollection,
     advanceToNextCollection,
@@ -1064,12 +1061,6 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const currentRound = state.rounds[state.currentRound - 1];
-  const formatTime = (secs: number) => {
-    const mins = Math.floor(secs / 60);
-    const rem = secs % 60;
-    return `${mins.toString().padStart(2, '0')}:${rem.toString().padStart(2, '0')}`;
-  };
-
   const isVotingPhase = state.phase === 'voting';
   const isFinished = state.phase === 'finished';
 
@@ -1234,84 +1225,6 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
         </div>
       </div>
 
-      {/* Countdown Timer with Bell Sound & Next Button */}
-      <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div>
-            <h3 className="text-sm font-bold text-gray-900">Discussion Timer</h3>
-            <p className="text-xs text-gray-400">
-              When timer reaches zero, a bell sound will chime and reveal the Next button.
-            </p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Timer digits */}
-            <div
-              className={`font-mono text-3xl font-black px-4 py-2 rounded-xl border ${state.timerRemaining === 0
-                ? 'bg-red-50 text-red-600 border-red-300'
-                : state.timerIsRunning
-                  ? 'bg-blue-50 text-blue-900 border-blue-200 animate-pulse'
-                  : 'bg-gray-50 text-gray-700 border-gray-200'
-                }`}
-            >
-              {formatTime(state.timerRemaining)}
-            </div>
-
-            {/* Timer controls */}
-            <div className="flex items-center gap-1.5">
-              {!state.timerIsRunning ? (
-                <button
-                  type="button"
-                  onClick={startTimer}
-                  className="bg-gray-900 hover:bg-gray-800 text-white text-xs font-bold px-3 py-2 rounded-lg cursor-pointer"
-                >
-                  ▶ Start Timer
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={pauseTimer}
-                  className="bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold px-3 py-2 rounded-lg cursor-pointer"
-                >
-                  ⏸ Pause
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => resetTimer(60)}
-                className="bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-semibold px-2.5 py-2 rounded-lg cursor-pointer"
-              >
-                Reset (60s)
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* REVEALED NEXT BUTTON (Shown after timer reaches 0 or when timerFinished) */}
-        {(state.timerFinished || state.timerRemaining === 0) && !isVotingPhase && !isFinished && (
-          <div className="mt-4 p-4 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-xl flex items-center justify-between animate-in fade-in duration-200">
-            <div>
-              <p className="text-sm font-bold text-blue-900">🔔 Timer has finished!</p>
-              <p className="text-xs text-blue-700 mt-0.5">
-                Press the button to open the voting panel for participants.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={openVotingPhase}
-              className="bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs uppercase tracking-wider px-5 py-2.5 rounded-xl transition shadow-md active:scale-95 cursor-pointer"
-            >
-              Next: Open Voting Panel →
-            </button>
-          </div>
-        )}
-
-        {isVotingPhase && (
-          <div className="mt-4 p-3 bg-green-50 border border-green-200 rounded-xl text-xs font-bold text-green-800 flex items-center gap-2">
-            <span>🗳️</span> Voting panel is currently open on all participant screens.
-          </div>
-        )}
-      </div>
 
       {/* TEAM CLUE SUBMISSIONS ACROSS COLLECTIONS (NO IMPOSTER REVEALED HERE!) */}
       <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs">
@@ -1433,6 +1346,52 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
           </div>
         )}
       </div>
+
+      {/* DECISION: OPEN VOTING PANEL (Placed below collection input table) */}
+      {!isVotingPhase && !isFinished && (
+        <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-blue-700 bg-blue-100 px-2.5 py-0.5 rounded-full">
+                Voting Decision
+              </span>
+              <span className="text-[11px] text-blue-800 font-medium">
+                Round {state.currentRound}
+              </span>
+            </div>
+            <h3 className="text-base font-extrabold text-blue-950 mt-1">Open Voting Panel for Participants</h3>
+            <p className="text-xs text-blue-700 mt-0.5">
+              Ready to find the imposter? Click below to open the voting panel on all participant screens.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openVotingPhase}
+            className="bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-extrabold text-sm uppercase tracking-wider px-6 py-3 rounded-xl transition shadow-md cursor-pointer shrink-0"
+          >
+            🗳️ Open Voting Panel →
+          </button>
+        </div>
+      )}
+
+      {isVotingPhase && (
+        <div className="bg-green-50 border border-green-200 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="w-10 h-10 rounded-xl bg-green-100 text-green-700 text-xl flex items-center justify-center font-bold">
+              🗳️
+            </span>
+            <div>
+              <h3 className="text-sm font-extrabold text-green-950">Voting Panel is Currently Open</h3>
+              <p className="text-xs text-green-700">
+                All participant devices are now in the voting phase. Votes are updating live.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-bold bg-green-200 text-green-900 px-3.5 py-1.5 rounded-full whitespace-nowrap">
+            {state.teams.filter((t) => t.votedFor !== null && t.votedFor !== undefined).length} / {state.teams.length} tables voted
+          </span>
+        </div>
+      )}
 
       {/* ADVANCING CONTROLS: Next Round / Reveal Winner (WITH CONFIRMATION) */}
       <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs space-y-4">
@@ -1666,13 +1625,20 @@ export default function AdminPage() {
           </span>
         )}
 
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex items-center gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => window.open('/display', '_blank')}
+            className="text-xs font-bold text-amber-700 hover:text-amber-900 transition flex items-center gap-1 bg-amber-50 hover:bg-amber-100 px-2.5 py-1 rounded-lg border border-amber-200 shadow-xs cursor-pointer"
+          >
+            <span>📺 Projector Display ↗</span>
+          </button>
           <button
             type="button"
             onClick={() => window.open('/participants', '_blank')}
-            className="text-xs font-medium text-gray-500 hover:text-gray-900 transition hidden sm:inline"
+            className="text-xs font-medium text-gray-500 hover:text-gray-900 transition hidden sm:inline cursor-pointer"
           >
-            Open Player Screen ↗
+            Player Screen ↗
           </button>
           <div className="w-px h-4 bg-gray-200 hidden sm:block" />
           <div className="flex items-center gap-1.5">
