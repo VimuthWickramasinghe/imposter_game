@@ -8,34 +8,30 @@ import {
   saveSingleTeamToDatabase,
   loadTeamsFromDatabase,
   saveRoundPlansToDatabase,
-  isSupabaseConfigured,
   SUPABASE_SQL_SCHEMA,
 } from '@/lib/supabase';
+import { generate4LetterCode } from '@/lib/game-model';
 import { downloadTeamSlipsPdf } from '@/lib/pdfGenerator';
 
 type AdminTab = 'setup' | 'planner' | 'startup' | 'live';
 
 // ─── Auth Gate ───────────────────────────────────────────────────────────────
 
-const ADMIN_USERNAME = 'admin';
-const ADMIN_PASSWORD = 'admin1234';
-
 function AuthGate() {
   const { loginAdmin } = useGame();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (
-      (username.trim().toLowerCase() === ADMIN_USERNAME.toLowerCase() && password === ADMIN_PASSWORD) ||
-      (username.trim().length > 0 && password.length >= 4)
-    ) {
-      loginAdmin(username.trim(), password);
-    } else {
-      setError('Invalid username or password. Default demo: admin / admin1234');
-    }
+    if (signingIn) return;
+    setSigningIn(true);
+    try {
+      if (!await loginAdmin(username.trim(), password)) setError('Invalid username or password.');
+    } catch { setError('Could not reach the game server. Please retry.'); }
+    finally { setSigningIn(false); }
   };
 
   return (
@@ -53,11 +49,13 @@ function AuthGate() {
         </div>
         <form onSubmit={handleSubmit} className="bg-white border border-gray-200 rounded-2xl p-6 space-y-4 shadow-sm">
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1.5">
+            <label htmlFor="admin-username" className="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1.5">
               Username
             </label>
             <input
+              id="admin-username"
               type="text"
+              autoComplete="username"
               value={username}
               onChange={(e) => {
                 setUsername(e.target.value);
@@ -69,11 +67,13 @@ function AuthGate() {
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1.5">
+            <label htmlFor="admin-password" className="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1.5">
               Password
             </label>
             <input
+              id="admin-password"
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
@@ -90,15 +90,12 @@ function AuthGate() {
           )}
           <button
             type="submit"
+            disabled={signingIn}
             className="w-full bg-gray-900 text-white rounded-lg px-4 py-2.5 text-sm font-semibold hover:bg-gray-800 active:scale-[0.99] transition-all cursor-pointer"
           >
-            Sign In to Panel
+            {signingIn ? "Signing in…" : "Sign In to Panel"}
           </button>
-          <div className="pt-2 border-t border-gray-100 text-center">
-            <p className="text-[11px] text-gray-400">
-              Credentials: <span className="font-mono text-gray-600 font-semibold">admin</span> / <span className="font-mono text-gray-600 font-semibold">admin1234</span>
-            </p>
-          </div>
+
         </form>
       </div>
     </div>
@@ -126,9 +123,9 @@ function SqlSchemaModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => v
         >
           ×
         </button>
-        <h3 className="text-base font-bold text-gray-900 mb-1">Supabase Database Tables SQL</h3>
+        <h3 className="text-base font-bold text-gray-900 mb-1">Game Database SQL</h3>
         <p className="text-xs text-gray-500 mb-3">
-          Run this script in your Supabase SQL Editor to create the separate tables for Teams and Round Planner:
+          Run this script in your Supabase SQL Editor to create the shared game state and secure database access:
         </p>
         <div className="bg-gray-900 text-gray-100 font-mono text-xs p-3.5 rounded-xl overflow-x-auto max-h-60 mb-4 select-all">
           <pre>{SUPABASE_SQL_SCHEMA}</pre>
@@ -181,7 +178,6 @@ function TeamSetupTab() {
   // 2. Fetch teams and codes from Supabase on mount
   useEffect(() => {
     let isMounted = true;
-    if (!isSupabaseConfigured) return;
 
     loadTeamsFromDatabase().then((res) => {
       if (!isMounted) return;
@@ -192,28 +188,25 @@ function TeamSetupTab() {
         });
         setDbSavedCodes(codeMap);
 
-        // Sync database teams to the game store only if game is not running
-        if (!state.isGameRunning && state.currentRound === 0) {
-          setGeneratedTeams(
-            res.data.map((t) => ({
-              teamNumber: t.teamNumber,
-              teamCode: t.teamCode,
-              teamName: t.teamName,
-              pairedWithTeam: t.pairedWithTeam,
-            }))
-          );
-        }
+        // Sync database teams to the game store
+        setGeneratedTeams(
+          res.data.map((t) => ({
+            teamNumber: t.teamNumber,
+            teamCode: t.teamCode,
+            teamName: t.teamName,
+            pairedWithTeam: t.pairedWithTeam,
+          }))
+        );
       }
     });
 
     return () => {
       isMounted = false;
     };
-  }, [setGeneratedTeams, state.isGameRunning, state.currentRound]);
+  }, [setGeneratedTeams]);
 
   // Manual trigger when user clicks "Sync from DB"
   const handleManualSync = async () => {
-    if (!isSupabaseConfigured) return;
     setLoadingFromDb(true);
     const res = await loadTeamsFromDatabase();
     if (res.success && res.data.length > 0) {
@@ -233,7 +226,7 @@ function TeamSetupTab() {
       );
       setSaveStatus({
         loading: false,
-        message: `Loaded ${res.data.length} teams from Supabase database!`,
+        message: `Loaded ${res.data.length} tables from the game server!`,
         success: true,
       });
       setTimeout(() => setSaveStatus(null), 3500);
@@ -259,12 +252,15 @@ function TeamSetupTab() {
     (key) => Number(key) > state.numTeams
   ).length;
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     setDownloadingPdf(true);
     try {
-      downloadTeamSlipsPdf(state.generatedTeams, loginUrl);
+      const current = await loadTeamsFromDatabase();
+      if (!current.success) throw new Error(current.message || 'Could not load the saved table codes.');
+      downloadTeamSlipsPdf(current.data, loginUrl);
     } catch (err) {
       console.error('Failed to generate PDF:', err);
+      setSaveStatus({ loading: false, success: false, message: err instanceof Error ? err.message : 'Could not generate slips.' });
     } finally {
       setTimeout(() => setDownloadingPdf(false), 1000);
     }
@@ -272,7 +268,7 @@ function TeamSetupTab() {
 
   // Save all teams to Supabase (and delete any removed groups)
   const handleSaveToSupabase = async () => {
-    setSaveStatus({ loading: true, message: 'Saving teams to Supabase...' });
+    setSaveStatus({ loading: true, message: 'Saving table settings...' });
     const res = await saveTeamsToDatabase(state.generatedTeams);
     if (res.success) {
       // Re-map dbSavedCodes strictly to current active teams
@@ -337,7 +333,7 @@ function TeamSetupTab() {
           <div>
             <h2 className="text-base font-bold text-gray-900">Game Setup &amp; Teams</h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Set the number of teams, generate login codes, download print-ready PDF slips, and sync with Supabase.
+              Set tables and login codes, then download updated slips. Changes save automatically.
             </p>
           </div>
           <div className="flex items-center flex-wrap gap-2">
@@ -353,7 +349,7 @@ function TeamSetupTab() {
             <button
               type="button"
               onClick={handleManualSync}
-              disabled={loadingFromDb || !isSupabaseConfigured}
+              disabled={loadingFromDb}
               title="Fetch existing codes from Supabase"
               className="bg-white border border-gray-200 hover:bg-gray-50 active:scale-95 text-gray-700 text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 transition shadow-xs cursor-pointer disabled:opacity-40"
             >
@@ -374,7 +370,7 @@ function TeamSetupTab() {
               disabled={saveStatus?.loading}
               className="bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg transition shadow-xs cursor-pointer disabled:bg-gray-400"
             >
-              {saveStatus?.loading ? 'Saving...' : 'Save to Supabase ☁️'}
+              {saveStatus?.loading ? 'Saving...' : 'Save Table Settings ☁️'}
             </button>
           </div>
         </div>
@@ -410,7 +406,7 @@ function TeamSetupTab() {
             <div className="flex items-center gap-2">
               <span className="text-base">🗑️</span>
               <span>
-                <strong>{removedGroupsCount} group(s) removed:</strong> Group count was reduced from {state.numTeams + removedGroupsCount} to {state.numTeams}. Removed teams ({Object.keys(dbSavedCodes).filter(k => Number(k) > state.numTeams).map(k => '#' + k).join(', ')}) will be deleted from Supabase when saved.
+                <strong>{removedGroupsCount} group(s) removed:</strong> Group count was reduced from {state.numTeams + removedGroupsCount} to {state.numTeams}. Removed teams ({Object.keys(dbSavedCodes).filter(k => Number(k) > state.numTeams).map(k => '#' + k).join(', ')}) have been removed from the current setup.
               </span>
             </div>
             <button
@@ -419,7 +415,7 @@ function TeamSetupTab() {
               disabled={saveStatus?.loading}
               className="bg-rose-600 hover:bg-rose-700 text-white font-semibold px-3 py-1.5 rounded-lg text-xs shadow-xs cursor-pointer shrink-0"
             >
-              Save &amp; Delete Removed Groups
+              Confirm Table Settings
             </button>
           </div>
         )}
@@ -434,7 +430,7 @@ function TeamSetupTab() {
                   {changedTeams.length} {changedTeams.length === 1 ? 'team code has' : 'team codes have'} changed:
                 </span>
                 <span className="ml-1 text-amber-800">
-                  {changedTeams.map((t) => `Team #${t.teamNumber} (${t.teamCode})`).join(', ')} differs from database.
+                  {changedTeams.map((t) => `Team #${t.teamNumber} (${t.teamCode})`).join(', ')} differs from the previously confirmed codes. Download new slips after editing.
                 </span>
               </div>
             </div>
@@ -445,14 +441,14 @@ function TeamSetupTab() {
                 disabled={saveStatus?.loading}
                 className="bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-semibold px-3 py-1.5 rounded-lg text-xs shadow-xs cursor-pointer"
               >
-                Save Changes to DB 💾
+                Confirm Code Changes 💾
               </button>
               <button
                 type="button"
                 onClick={handleResetAllToDb}
                 className="bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-semibold px-3 py-1.5 rounded-lg text-xs transition cursor-pointer"
               >
-                Reset All to DB ↺
+                Restore Previous Codes ↺
               </button>
             </div>
           </div>
@@ -504,7 +500,7 @@ function TeamSetupTab() {
             Generated Teams &amp; Login Codes ({state.generatedTeams.length})
           </h3>
           <span className="text-[11px] text-gray-400">
-            {isSupabaseConfigured ? '🟢 Connected to Supabase' : '🟡 Local Mode (Add Supabase env for cloud sync)'}
+            {'🟢 Connected to game server'}
           </span>
         </div>
 
@@ -570,7 +566,7 @@ function TeamSetupTab() {
                       onClick={() =>
                         updateTeamCode(
                           team.teamNumber,
-                          Math.random().toString(36).substring(2, 6).toUpperCase()
+                          generate4LetterCode()
                         )
                       }
                       title="Regenerate single code"
@@ -585,7 +581,7 @@ function TeamSetupTab() {
                 {isChanged && (
                   <div className="mt-2.5 pt-2 border-t border-amber-200/90 flex items-center justify-between text-[11px]">
                     <span className="text-amber-900 text-[10px]">
-                      DB: <span className="font-mono font-bold">{dbCode}</span>
+                      Previous: <span className="font-mono font-bold">{dbCode}</span>
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -610,7 +606,7 @@ function TeamSetupTab() {
                 {/* New Team Unsaved Prompt */}
                 {isNew && (
                   <div className="mt-2.5 pt-2 border-t border-blue-200 text-[10px] text-blue-700 flex items-center justify-between">
-                    <span>Unsaved</span>
+                    <span>New table</span>
                     <button
                       type="button"
                       onClick={() => handleSaveSingleTeam(team)}
@@ -682,7 +678,7 @@ function RoundPlannerTab() {
   };
 
   const handleSaveToSupabase = async () => {
-    setSaveStatus({ loading: true, message: 'Saving round plans to Supabase table "round_plans"...' });
+    setSaveStatus({ loading: true, message: 'Saving round plans...' });
     const res = await saveRoundPlansToDatabase(state.roundPlans);
     setSaveStatus({
       loading: false,
@@ -702,7 +698,7 @@ function RoundPlannerTab() {
           <div>
             <h2 className="text-base font-bold text-gray-900">Round Planner</h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Plan secret words, clues, and number of imposters. Stored as a separate Supabase table (&quot;round_plans&quot;).
+              Plan secret words, clues, and number of imposters. Changes are saved to the game server.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -729,7 +725,7 @@ function RoundPlannerTab() {
               disabled={saveStatus?.loading}
               className="bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold px-4 py-2 rounded-lg transition shadow-xs cursor-pointer disabled:bg-gray-400"
             >
-              {saveStatus?.loading ? 'Saving...' : 'Save Rounds to Supabase ☁️'}
+              {saveStatus?.loading ? 'Saving...' : 'Save Round Plans ☁️'}
             </button>
           </div>
         </div>
@@ -868,7 +864,7 @@ function RoundPlannerTab() {
                     type={isVisible ? "text" : "password"}
                     value={roundItem.word}
                     onChange={(e) => updateRoundPlanItem(idx, { word: e.target.value.toUpperCase() })}
-                    placeholder={isVisible ? "e.g. MICROCONTROLLER" : "••••••••••••"}
+                    placeholder={isVisible ? "Enter the secret word" : "••••••••••••"}
                     className="w-full font-mono uppercase font-bold text-sm border border-gray-200 text-gray-800 rounded-lg px-3 py-2 bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
                   />
                 </div>
@@ -885,7 +881,7 @@ function RoundPlannerTab() {
                     type={isVisible ? "text" : "password"}
                     value={roundItem.hint}
                     onChange={(e) => updateRoundPlanItem(idx, { hint: e.target.value })}
-                    placeholder={isVisible ? "e.g. It controls small things intelligently" : "••••••••••••"}
+                    placeholder={isVisible ? "Enter the imposter hint" : "••••••••••••"}
                     className="w-full text-sm border text-gray-800 border-gray-200 rounded-lg px-3 py-2 bg-gray-50/50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
                   />
                 </div>
@@ -911,8 +907,8 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
   const totalTeamsCount = state.generatedTeams.length;
   const inactiveTeamsCount = totalTeamsCount - activeTeamsCount;
 
-  const handleStartGame = () => {
-    const res = startGameWithActiveTeams();
+  const handleStartGame = async () => {
+    const res = await startGameWithActiveTeams();
     if (!res.success) {
       setErrorMsg(res.message);
       return;
@@ -963,7 +959,7 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
           <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5">
             <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Logged-In Players</p>
             <p className="text-2xl font-black text-gray-900 mt-1">{state.participants.length}</p>
-            <p className="text-[11px] text-green-600 font-semibold">Live connected</p>
+            <p className="text-[11px] text-green-600 font-semibold">Checked in</p>
           </div>
           <div className="bg-gray-50 border border-gray-200 rounded-xl p-3.5">
             <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider">Qualified Active Teams</p>
@@ -1056,12 +1052,16 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
     revealRoundResults,
     advanceToNextRound,
     revealWinnerAndFinish,
+    startTimer,
+    pauseTimer,
+    resetTimer,
   } = useGame();
 
   const [wordVisible, setWordVisible] = useState(false);
   const [confirmNextRound, setConfirmNextRound] = useState(false);
   const [confirmRevealWinner, setConfirmRevealWinner] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resetDuration, setResetDuration] = useState(60);
 
   const currentRound = state.rounds[state.currentRound - 1];
   const isVotingPhase = state.phase === 'voting';
@@ -1140,6 +1140,27 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
         </div>
       </div>
 
+      {['discussion', 'voting'].includes(state.phase) && (
+        <section aria-label="Round timer" className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-[10px] uppercase font-bold tracking-wider text-gray-400">Round Timer</p>
+            <p className={`font-mono text-3xl font-black mt-1 ${state.timerFinished ? 'text-red-600' : 'text-gray-900'}`}>
+              {Math.floor(state.timerRemaining / 60)}:{String(state.timerRemaining % 60).padStart(2, '0')}
+            </p>
+            <p className="text-[11px] text-gray-500 mt-1">{state.timerIsRunning ? 'Running on all screens' : state.timerFinished ? 'Time is up. Advance when your tables are ready.' : 'Ready when you are'}</p>
+          </div>
+          <div className="flex items-center flex-wrap gap-2">
+            <button type="button" onClick={state.timerIsRunning ? pauseTimer : startTimer} className="px-4 py-2 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-xs font-bold cursor-pointer">
+              {state.timerIsRunning ? 'Pause timer' : 'Start timer'}
+            </button>
+            <select aria-label="Timer reset duration" value={resetDuration} onChange={event => setResetDuration(Number(event.target.value))} className="text-xs text-gray-700 border border-gray-200 rounded-lg px-2 py-2 bg-white">
+              {[30, 60, 90, 120, 180].map(seconds => <option key={seconds} value={seconds}>Reset to {seconds}s</option>)}
+            </select>
+            <button type="button" onClick={() => resetTimer(resetDuration)} className="px-3 py-2 rounded-lg border border-gray-200 text-gray-700 text-xs font-semibold hover:bg-gray-50 cursor-pointer">Reset timer</button>
+          </div>
+        </section>
+      )}
+
       {/* WORD GATHERING / MULTI-COLLECTION MODERATOR CONTROLS */}
       <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -1165,6 +1186,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
               <button
                 type="button"
                 onClick={() => advanceToNextCollection()}
+                disabled={state.phase !== 'discussion'}
                 className="bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer active:scale-95"
               >
                 <span>Advance to Collection {state.currentCollection + 1}</span>
@@ -1192,6 +1214,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                 key={colNum}
                 type="button"
                 onClick={() => setCurrentCollection(colNum)}
+                disabled={state.phase !== 'discussion'}
                 className={`p-3.5 rounded-xl border text-left transition flex items-center justify-between cursor-pointer ${
                   isActive
                     ? 'border-purple-600 bg-purple-50/80 shadow-xs ring-2 ring-purple-600/20'
@@ -1364,7 +1387,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
       </div>
 
       {/* DECISION: OPEN VOTING PANEL (Placed below collection input table) */}
-      {!isVotingPhase && !isFinished && (
+      {state.phase === 'discussion' && (
         <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -1642,7 +1665,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                     setConfirmRevealWinner(false);
                     setConfirmNextRound(true);
                   }}
-                  disabled={state.currentRound >= state.totalRounds}
+                  disabled={state.phase !== 'reveal' || state.currentRound >= state.totalRounds}
                   className="w-full bg-gray-900 hover:bg-gray-800 text-white text-xs font-bold py-2.5 rounded-lg transition disabled:bg-gray-200 disabled:text-gray-400 cursor-pointer"
                 >
                   Go to Next Round ({state.currentRound + 1}) →
@@ -1776,22 +1799,18 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
 
 export default function AdminPage() {
   const router = useRouter();
-  const { state, resetGameProgress } = useGame();
+  const { state, resetGameProgress, isReady } = useGame();
   const [activeTab, setActiveTab] = useState<AdminTab>(state.isGameRunning ? 'live' : 'setup');
 
-  // Auto-switch to Live tab if game is running
-  useEffect(() => {
-    if (state.isGameRunning) {
-      setActiveTab('live');
-    }
-  }, [state.isGameRunning]);
+  if (!isReady) return <main className="p-8 text-center">Connecting to the game…</main>;
 
   if (!state.isAdminLoggedIn) {
     return <AuthGate />;
   }
 
   // If game is active, lock Tabs 1-3!
-  const isLocked = state.isGameRunning;
+  const isLocked = state.currentRound > 0;
+  const displayedTab = isLocked ? 'live' : activeTab;
 
   const handleTabClick = (tabId: AdminTab) => {
     if (isLocked && tabId !== 'live') {
@@ -1863,7 +1882,7 @@ export default function AdminPage() {
       {/* 4 Tabs Bar (Locks 1-3 when game is running!) */}
       <div className="bg-white border-b border-gray-200 px-4 sm:px-6 flex overflow-x-auto">
         {tabs.map((tab) => {
-          const isCurrent = activeTab === tab.id;
+          const isCurrent = displayedTab === tab.id;
           return (
             <button
               key={tab.id}
@@ -1894,10 +1913,10 @@ export default function AdminPage() {
 
       {/* Main Container */}
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6">
-        {activeTab === 'setup' && <TeamSetupTab />}
-        {activeTab === 'planner' && <RoundPlannerTab />}
-        {activeTab === 'startup' && <GameStartupTab onGameStarted={handleGameStartupCompleted} />}
-        {activeTab === 'live' && <LiveStatusTab onResetGame={handleGameReset} />}
+        {displayedTab === 'setup' && <TeamSetupTab />}
+        {displayedTab === 'planner' && <RoundPlannerTab />}
+        {displayedTab === 'startup' && <GameStartupTab onGameStarted={handleGameStartupCompleted} />}
+        {displayedTab === 'live' && <LiveStatusTab onResetGame={handleGameReset} />}
       </div>
     </div>
   );

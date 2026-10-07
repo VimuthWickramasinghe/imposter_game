@@ -4,7 +4,7 @@
 # Imposter Game - With Google Cloud Secret Manager Integration
 # ==============================================================================
 
-set -e
+set -euo pipefail
 
 PROJECT_ID="${1:-}"
 REGION="${2:-us-central1}"
@@ -52,21 +52,23 @@ set_secret() {
         echo "  Secret '$secret_name' already exists in Secret Manager."
         read -p "  Do you want to update the value for '$secret_name'? (y/N): " update_ans
         if [[ "$update_ans" =~ ^[Yy]$ ]]; then
-            read -p "  Enter new value for $secret_name: " secret_val
+            read -r -s -p "  Enter new value for $secret_name: " secret_val
+            echo
             if [ -n "$secret_val" ]; then
-                echo -n "$secret_val" | gcloud secrets versions add "$secret_name" --data-file=- --project="$PROJECT_ID"
+                printf '%s' "$secret_val" | gcloud secrets versions add "$secret_name" --data-file=- --project="$PROJECT_ID"
                 echo -e "  \033[1;32m[OK] Updated secret '$secret_name'.\033[0m"
             fi
         fi
     else
         echo -e "  \033[1;36mCreating secret '$secret_name' ($description)...\033[0m"
-        read -p "  Enter value for $secret_name: " secret_val
+        read -r -s -p "  Enter value for $secret_name: " secret_val
+        echo
         if [ -n "$secret_val" ]; then
-            echo -n "$secret_val" | gcloud secrets create "$secret_name" --data-file=- --replication-policy="automatic" --project="$PROJECT_ID"
+            printf '%s' "$secret_val" | gcloud secrets create "$secret_name" --data-file=- --replication-policy="automatic" --project="$PROJECT_ID"
             echo -e "  \033[1;32m[OK] Created secret '$secret_name'.\033[0m"
         else
-            echo -n "placeholder" | gcloud secrets create "$secret_name" --data-file=- --replication-policy="automatic" --project="$PROJECT_ID"
-            echo -e "  \033[1;33m[WARN] Placeholder created for '$secret_name'. Remember to update it later.\033[0m"
+            echo "[ERROR] A value is required for '$secret_name'. No placeholder secret was created."
+            exit 1
         fi
     fi
 }
@@ -77,11 +79,11 @@ echo -e "These values will be stored securely and mounted directly into the Clou
 # Secret 1: LOGIN_URL (Printed on team slips)
 set_secret "LOGIN_URL" "Game Portal URL printed on slips (e.g. https://your-domain.com)"
 
-# Secret 2: NEXT_PUBLIC_SUPABASE_URL
-set_secret "NEXT_PUBLIC_SUPABASE_URL" "Supabase project URL (e.g. https://xyz.supabase.co)"
-
-# Secret 3: NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-set_secret "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY" "Supabase publishable key"
+# Server-only credentials; these are never compiled into browser bundles.
+set_secret "SUPABASE_URL" "Supabase project URL"
+set_secret "SUPABASE_SERVICE_ROLE_KEY" "Server-only Supabase service role key"
+set_secret "ADMIN_PASSWORD" "Host sign-in password"
+set_secret "SESSION_SECRET" "Shared random signing secret (at least 32 characters)"
 
 # 5. Grant Secret Manager Access to Cloud Run Service Account
 echo -e "\n\033[1;33m[STEP 3/5] Granting Cloud Run service account permissions to read secrets...\033[0m"
@@ -94,6 +96,9 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --role="roles/secretmanager.secretAccessor" \
     --condition=None 2>/dev/null || true
 
+# The SQL migration must be applied before starting the updated service.
+echo "Apply supabase/migrations/202610070001_reliable_game_state.sql in Supabase before deploying."
+
 # 6. Deploy Container to Cloud Run
 echo -e "\n\033[1;33m[STEP 4/5] Building and Deploying to Google Cloud Run...\033[0m"
 echo "  This compiles the Next.js container using Cloud Build and mounts Secret Manager secrets."
@@ -103,7 +108,13 @@ gcloud run deploy "$SERVICE_NAME" \
     --region "$REGION" \
     --platform managed \
     --allow-unauthenticated \
-    --set-secrets="LOGIN_URL=LOGIN_URL:latest,NEXT_PUBLIC_LOGIN_URL=LOGIN_URL:latest,NEXT_PUBLIC_SUPABASE_URL=NEXT_PUBLIC_SUPABASE_URL:latest,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:latest" \
+    --cpu=2 \
+    --memory=2Gi \
+    --concurrency=100 \
+    --min-instances=1 \
+    --max-instances=5 \
+    --timeout=60s \
+    --set-secrets="LOGIN_URL=LOGIN_URL:latest,SUPABASE_URL=SUPABASE_URL:latest,SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SERVICE_ROLE_KEY:latest,ADMIN_PASSWORD=ADMIN_PASSWORD:latest,SESSION_SECRET=SESSION_SECRET:latest" \
     --project="$PROJECT_ID"
 
 # 7. Retrieve Deployed URL
@@ -119,7 +130,7 @@ CURRENT_LOGIN_SECRET=$(gcloud secrets versions access latest --secret="LOGIN_URL
 if [ "$CURRENT_LOGIN_SECRET" = "placeholder" ] || [ -z "$CURRENT_LOGIN_SECRET" ] || [ "$CURRENT_LOGIN_SECRET" = "https://your-game-domain.com" ]; then
     read -p "Would you like to set '$SERVICE_URL' as the LOGIN_URL for printed slips in Secret Manager? (Y/n): " update_slip_url
     if [[ ! "$update_slip_url" =~ ^[Nn]$ ]]; then
-        echo -n "$SERVICE_URL" | gcloud secrets versions add LOGIN_URL --data-file=- --project="$PROJECT_ID"
+        printf '%s' "$SERVICE_URL" | gcloud secrets versions add LOGIN_URL --data-file=- --project="$PROJECT_ID"
         echo -e "  \033[1;32m[OK] Updated LOGIN_URL secret to: $SERVICE_URL\033[0m"
         echo -e "  \033[1;36m(Cloud Run will automatically print this URL on all generated team slips)\033[0m"
     fi

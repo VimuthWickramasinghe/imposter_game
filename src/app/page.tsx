@@ -1,10 +1,10 @@
 "use client";
 
-import { useState, useRef, useEffect, type FormEvent } from "react";
+import { useState, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useGame } from "@/store/gameContext";
-import { loadTeamsFromDatabase } from "@/lib/supabase";
+import Image from "next/image";
 
 const steps = [
     ["01", "Join", "Pick your table and sign in with your printed code."],
@@ -15,97 +15,19 @@ const steps = [
 
 export default function Home() {
     const router = useRouter();
-    const { state, registerParticipant, setGeneratedTeams } = useGame();
+    const { state, registerParticipant, isReady, session } = useGame();
     const [joinOpen, setJoinOpen] = useState(false);
     const [teamCode, setTeamCode] = useState("");
     const [teamNumber, setTeamNumber] = useState("");
     const [message, setMessage] = useState("");
     const [isVerifying, setIsVerifying] = useState(false);
-    const [storedTeam, setStoredTeam] = useState<{ teamNumber: number; teamCode: string } | null>(null);
+    const storedTeam = session;
 
     const isGameStarted = state.isGameRunning || state.phase !== 'setup' || state.currentRound > 0;
 
     const openTimeRef = useRef(0);
     const joinSectionRef = useRef<HTMLDivElement | null>(null);
     const numberInputRef = useRef<HTMLInputElement | null>(null);
-
-    // Sync stored team and device ID on mount
-    useEffect(() => {
-        try {
-            // Retrieve or generate persistent device identifier
-            let devId = localStorage.getItem("imposter_device_id");
-            if (!devId) {
-                devId = `dev_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-                localStorage.setItem("imposter_device_id", devId);
-            }
-
-            const raw = sessionStorage.getItem("imposter-team") || localStorage.getItem("imposter-team");
-            if (raw) {
-                const parsed = JSON.parse(raw);
-                if (parsed && typeof parsed.teamNumber === "number" && typeof parsed.teamCode === "string") {
-                    setStoredTeam(parsed);
-                }
-            }
-        } catch {
-            // ignore
-        }
-    }, []);
-
-    // Get device ID helper
-    const getDeviceId = (): string => {
-        if (typeof window === "undefined") return "";
-        let devId = localStorage.getItem("imposter_device_id");
-        if (!devId) {
-            devId = `dev_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-            localStorage.setItem("imposter_device_id", devId);
-        }
-        return devId;
-    };
-
-    // Quick rejoin function using saved credentials (does not ask for code again)
-    const handleRejoinUsingSavedCredentials = (e?: React.MouseEvent) => {
-        if (e) {
-            e.preventDefault();
-            e.stopPropagation();
-        }
-        if (!storedTeam) return;
-
-        // If game is started, check if team was eliminated
-        if (isGameStarted) {
-            const activeTeamIds = state.teams.map((t) => t.id);
-            if (!activeTeamIds.includes(storedTeam.teamNumber)) {
-                setMessage(`⚠️ Table ${storedTeam.teamNumber} was eliminated. Late entry is not permitted.`);
-                return;
-            }
-        }
-
-        const devId = getDeviceId();
-        registerParticipant(storedTeam.teamNumber, storedTeam.teamCode, undefined, devId);
-
-        setJoinOpen(false);
-
-        try {
-            router.push("/participants");
-        } catch {
-            window.location.href = "/participants";
-        }
-        setTimeout(() => {
-            if (window.location.pathname !== "/participants") {
-                window.location.assign("/participants");
-            }
-        }, 120);
-    };
-
-    // Pre-load latest teams from database on page load so mobile validation is instantaneous (only before game starts)
-    useEffect(() => {
-        if (!state.isGameRunning && state.currentRound === 0 && state.generatedTeams.length <= 4) {
-            loadTeamsFromDatabase().then((res) => {
-                if (res.success && res.data.length > 0) {
-                    setGeneratedTeams(res.data);
-                }
-            });
-        }
-    }, [state.isGameRunning, state.currentRound, state.generatedTeams.length, setGeneratedTeams]);
 
     const handleOpenJoinModal = (e?: React.MouseEvent) => {
         if (e) {
@@ -153,78 +75,19 @@ export default function Home() {
             return;
         }
 
-        // If the game has already started, only allow joining if the team was NOT eliminated!
-        if (isGameStarted) {
-            const activeTeamIds = state.teams.map((t) => t.id);
-            if (!activeTeamIds.includes(number)) {
-                setMessage(`⚠️ Table ${number} was eliminated because no players checked in before the game started. You cannot join this table.`);
-                return;
-            }
-        }
-
+        if (!isReady || isVerifying) return;
         setIsVerifying(true);
-
-        let isValid = false;
-
-        // 1. Check local state teams
-        const targetTeam = state.generatedTeams.find((t) => t.teamNumber === number);
-        if (targetTeam && targetTeam.teamCode.toUpperCase() === code) {
-            isValid = true;
-        } else if (state.gameCode && state.gameCode.toUpperCase() === code) {
-            isValid = true;
-        }
-
-        // 2. Fallback to Supabase database lookup (essential when accessing from phone on local network)
-        if (!isValid) {
-            try {
-                const dbRes = await loadTeamsFromDatabase();
-                if (dbRes.success && dbRes.data.length > 0) {
-                    if (!state.isGameRunning && state.currentRound === 0) {
-                        setGeneratedTeams(dbRes.data);
-                    }
-                    const dbTeam = dbRes.data.find((t) => t.teamNumber === number);
-                    if (dbTeam && dbTeam.teamCode.toUpperCase() === code) {
-                        isValid = true;
-                    }
-                }
-            } catch (err) {
-                console.error("Database lookup error:", err);
-            }
-        }
-
-        setIsVerifying(false);
-
-        if (!isValid) {
-            setMessage(`Invalid code for Team ${number}. Please verify the 4-letter code on your printed slip.`);
-            return;
-        }
-
-        const devId = getDeviceId();
-        registerParticipant(number, code, undefined, devId);
-
-        // Store in both sessionStorage and localStorage for rock-solid mobile persistence
-        const sessionPayload = JSON.stringify({ teamNumber: number, teamCode: code });
         try {
-            sessionStorage.setItem("imposter-team", sessionPayload);
-            localStorage.setItem("imposter-team", sessionPayload);
-            setStoredTeam({ teamNumber: number, teamCode: code });
-        } catch {
-            // Storage quota / privacy mode fallback
-        }
-
-        setJoinOpen(false);
-
-        // Guaranteed redirect to /participants without query parameters
-        try {
-            router.push("/participants");
-        } catch {
-            window.location.href = "/participants";
-        }
-        setTimeout(() => {
-            if (window.location.pathname !== "/participants") {
-                window.location.assign("/participants");
+            const accepted = await registerParticipant(number, code);
+            if (accepted) {
+                setJoinOpen(false);
+                router.push("/participants");
             }
-        }, 120);
+        } catch (error) {
+            setMessage(error instanceof Error ? error.message : "Could not join. Please try again.");
+        } finally {
+            setIsVerifying(false);
+        }
     }
 
     return (
@@ -385,32 +248,27 @@ export default function Home() {
                                     🔒 Game in Progress — Joining Closed
                                 </span>
                                 {storedTeam && state.teams.some((t) => t.id === storedTeam.teamNumber) && (
-                                    <button
-                                        type="button"
-                                        onClick={handleRejoinUsingSavedCredentials}
-                                        className="button button-gold text-sm font-bold shadow-md cursor-pointer animate-bounce"
+                                    <Link
+                                        href="/participants"
+                                        className="button button-gold text-sm font-bold"
                                     >
-                                        ⚡ Rejoin Table {storedTeam.teamNumber} →
-                                    </button>
+                                        Resume Table {storedTeam.teamNumber} Screen →
+                                    </Link>
                                 )}
                             </div>
                         ) : (
                             <>
                                 {storedTeam && (
-                                    <button
-                                        type="button"
-                                        className="button button-gold text-sm font-bold shadow-md cursor-pointer flex items-center gap-2"
-                                        onClick={handleRejoinUsingSavedCredentials}
-                                    >
-                                        <span>⚡</span> Rejoin Table {storedTeam.teamNumber} (Saved Device) →
-                                    </button>
+                                    <Link href="/participants" className="button button-gold text-sm font-bold">
+                                        Resume Table {storedTeam.teamNumber} Screen →
+                                    </Link>
                                 )}
                                 <button
                                     type="button"
-                                    className={`button ${!storedTeam ? 'button-gold' : 'border border-gray-300 bg-white text-gray-800 hover:bg-gray-100'}`}
+                                    className={storedTeam ? 'button' : 'button button-gold'}
                                     onClick={handleOpenJoinModal}
                                 >
-                                    {storedTeam ? "Join a Different Table" : "Join the game"} <span aria-hidden="true">→</span>
+                                    {storedTeam ? 'Join a different table' : 'Join the game'} <span aria-hidden="true">→</span>
                                 </button>
                                 <a className="text-link" href="#how-to-play">
                                     See how it works ↓
@@ -421,23 +279,22 @@ export default function Home() {
 
                     {/* DIRECT JOIN BOXES (Always accessible directly on page for mobile players) */}
                     <div className="join-card-container" id="join-section" ref={joinSectionRef}>
-                        {isGameStarted ? (
+                        {isGameStarted && storedTeam ? (
                             <div className="text-center py-4">
                                 <div className="w-12 h-12 rounded-full bg-red-100 text-red-600 text-2xl flex items-center justify-center mx-auto mb-3 font-bold">
                                     🔒
                                 </div>
                                 <h2 className="text-base font-bold text-gray-900">Game Has Already Started</h2>
                                 <p className="text-xs text-gray-500 max-w-xs mx-auto mt-1 mb-4 leading-relaxed">
-                                    The host has already locked the lobby and started the game. Late entry is not permitted.
+                                    Use your printed code to restore access to an active table. Tables that did not check in remain locked out.
                                 </p>
                                 {storedTeam && state.teams.some((t) => t.id === storedTeam.teamNumber) ? (
-                                    <button
-                                        type="button"
-                                        onClick={handleRejoinUsingSavedCredentials}
-                                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer"
+                                    <Link
+                                        href="/participants"
+                                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition"
                                     >
-                                        ⚡ Rejoin Table {storedTeam.teamNumber} Screen →
-                                    </button>
+                                        Resume Table {storedTeam.teamNumber} Screen →
+                                    </Link>
                                 ) : (
                                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-left max-w-xs mx-auto text-xs text-amber-800">
                                         <p className="font-bold mb-0.5">Lobby Locked</p>
@@ -449,60 +306,18 @@ export default function Home() {
                             </div>
                         ) : (
                             <>
-                                {storedTeam && (
-                                    <div className="mb-5 p-4 rounded-xl bg-amber-50/90 border border-amber-200 text-left">
-                                        <div className="flex items-center justify-between">
-                                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/80 px-2 py-0.5 rounded">
-                                                Device Remembered
-                                            </span>
-                                            <span className="text-xs font-mono font-bold text-gray-500">
-                                                Table {storedTeam.teamNumber}
-                                            </span>
-                                        </div>
-                                        <p className="text-xs text-gray-700 mt-2 font-medium">
-                                            This device previously checked in as <strong>Table {storedTeam.teamNumber}</strong>. You can rejoin directly without re-typing the code!
-                                        </p>
-                                        <div className="mt-3 flex items-center gap-2">
-                                            <button
-                                                type="button"
-                                                onClick={handleRejoinUsingSavedCredentials}
-                                                className="bg-amber-400 hover:bg-amber-300 text-gray-950 font-black text-xs px-4 py-2 rounded-lg transition shadow-xs flex items-center gap-1.5 cursor-pointer"
-                                            >
-                                                <span>⚡</span> Rejoin Table {storedTeam.teamNumber} Now
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    try {
-                                                        sessionStorage.removeItem("imposter-team");
-                                                        localStorage.removeItem("imposter-team");
-                                                    } catch {}
-                                                    setStoredTeam(null);
-                                                }}
-                                                className="text-[11px] text-gray-500 hover:text-red-600 underline cursor-pointer px-2 py-1"
-                                            >
-                                                Switch Table
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-
                                 <div className="flex items-center gap-2 mb-2">
                                     <span className="w-6 h-6 rounded-md bg-amber-400 text-gray-900 font-bold text-xs flex items-center justify-center">
                                         🎯
                                     </span>
-                                    <h2 className="text-base font-bold text-gray-900">
-                                        {storedTeam ? "Or Join With Code" : "Player Check-In"}
-                                    </h2>
+                                    <h2 className="text-base font-bold text-gray-900">Player Check-In</h2>
                                 </div>
                                 <p className="text-xs text-gray-500 mb-4">
-                                    Enter your Table Number and 4-letter code from your printed team slip:
+                                    {isGameStarted ? "Restore an active table with the number and code on your printed slip:" : "Enter your Table Number and 4-letter code from your printed team slip:"}
                                 </p>
 
                                 <form
-                                    action="javascript:void(0);"
-                                    method="POST"
-                                    onSubmit={(e) => {
+                                                                        onSubmit={(e) => {
                                         e.preventDefault();
                                         e.stopPropagation();
                                         handleJoin(e);
@@ -584,10 +399,10 @@ export default function Home() {
                                             e.stopPropagation();
                                             handleJoin(e);
                                         }}
-                                        disabled={isVerifying}
+                                        disabled={isVerifying || !isReady}
                                         className="button button-gold w-full text-sm font-bold h-12 rounded-xl mt-2 cursor-pointer shadow-xs"
                                     >
-                                        {isVerifying ? "Verifying with Database..." : "Confirm Table & Enter Game →"}
+                                        {isVerifying ? "Joining…" : "Confirm Table & Enter Game →"}
                                     </button>
                                 </form>
 
@@ -604,8 +419,8 @@ export default function Home() {
                 {/* Hero Graphic */}
                 <div className="photo-stage" aria-label="Illustrated imposter game room">
                     <div className="photo photo-main">
-                        <img
-                            src="/landingpage%20image.jpg"
+                        <Image
+                            src="/landingpage%20image.jpg" width={1024} height={1024} unoptimized
                             alt="An illustrated game room filled with teams playing at numbered tables"
                         />
                     </div>
@@ -679,7 +494,7 @@ export default function Home() {
                         >
                             ×
                         </button>
-                        {isGameStarted ? (
+                        {isGameStarted && storedTeam ? (
                             <div className="text-center py-4">
                                 <div className="w-12 h-12 rounded-full bg-red-100 text-red-600 text-2xl flex items-center justify-center mx-auto mb-3 font-bold">
                                     🔒
@@ -688,7 +503,7 @@ export default function Home() {
                                     Lobby Locked
                                 </h2>
                                 <p className="text-xs text-gray-500 max-w-xs mx-auto mt-2 mb-4 leading-relaxed">
-                                    The game has already started (Round {state.currentRound || 1}). New participants cannot enter after the game begins.
+                                    Round {state.currentRound || 1} is in progress. You can restore an active table using its printed code.
                                 </p>
                                 {storedTeam && state.teams.some((t) => t.id === storedTeam.teamNumber) ? (
                                     <Link
@@ -709,43 +524,16 @@ export default function Home() {
                             </div>
                         ) : (
                             <>
-                                {storedTeam && (
-                                    <div className="mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-left">
-                                        <div className="flex items-center justify-between mb-1">
-                                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/80 px-2 py-0.5 rounded">
-                                                Saved Credentials
-                                            </span>
-                                            <span className="text-xs font-mono font-bold text-gray-600">
-                                                Table {storedTeam.teamNumber}
-                                            </span>
-                                        </div>
-                                        <p className="text-xs text-gray-600 mb-2.5">
-                                            Rejoin Table {storedTeam.teamNumber} without entering your code again:
-                                        </p>
-                                        <button
-                                            type="button"
-                                            onClick={handleRejoinUsingSavedCredentials}
-                                            className="w-full bg-amber-400 hover:bg-amber-300 text-gray-950 font-black text-xs py-2.5 px-3 rounded-lg transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                                        >
-                                            <span>⚡</span> Rejoin Table {storedTeam.teamNumber} Directly
-                                        </button>
-                                    </div>
-                                )}
-
-                                <div className="eyebrow mono">
-                                    {storedTeam ? "Or enter different code" : "Player check-in"}
-                                </div>
+                                <div className="eyebrow mono">Player check-in</div>
                                 <h2 id="join-title" className="display">
-                                    {storedTeam ? "Join another table" : "Join your team"}
+                                    Join your team
                                 </h2>
                                 <p>
                                     Enter your table number and the 4-letter code from your printed slip.
                                 </p>
 
                                 <form
-                                    action="javascript:void(0);"
-                                    method="POST"
-                                    onSubmit={(e) => {
+                                                                        onSubmit={(e) => {
                                         e.preventDefault();
                                         e.stopPropagation();
                                         handleJoin(e);
@@ -824,10 +612,10 @@ export default function Home() {
                                             e.stopPropagation();
                                             handleJoin(e);
                                         }}
-                                        disabled={isVerifying}
+                                        disabled={isVerifying || !isReady}
                                         className="button button-gold w-full text-sm font-bold h-12 rounded-xl mt-2 cursor-pointer shadow-xs"
                                     >
-                                        {isVerifying ? "Verifying with Database..." : "Confirm Table →"}
+                                        {isVerifying ? "Joining…" : "Confirm Table →"}
                                     </button>
                                 </form>
 

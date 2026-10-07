@@ -1,1041 +1,262 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
-import Link from "next/link";
-import { useGame } from "@/store/gameContext";
-import type { Team } from "@/store/gameStore";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
+import Image from 'next/image';
+import { useGame } from '@/store/gameContext';
+import { joinAddress, normalizeJoinUrl } from '@/lib/join-url';
+import type { Team } from '@/lib/game-model';
+import PrizeWheel from './PrizeWheel';
+import s from './display.module.css';
 
-// Vibrant wheel colors
-const WHEEL_COLORS = [
-    "#f59e0b", // Amber
-    "#3b82f6", // Blue
-    "#10b981", // Emerald
-    "#8b5cf6", // Purple
-    "#ec4899", // Pink
-    "#06b6d4", // Cyan
-    "#f97316", // Orange
-    "#14b8a6", // Teal
-    "#ef4444", // Red
-    "#84cc16", // Lime
-    "#6366f1", // Indigo
-    "#eab308", // Yellow
-];
+const cx = (...classes: (string | false | undefined)[]) => classes.filter(Boolean).join(' ');
+const hasVoted = (team: Team) => team.hasVoted ?? team.votedFor !== null;
 
-// Audio synthesizers for tick & victory fanfare using Web Audio API
-function playWheelTick(audioCtx: AudioContext | null) {
-    if (!audioCtx) return;
-    try {
-        const osc = audioCtx.createOscillator();
-        const gain = audioCtx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(600, audioCtx.currentTime);
-        osc.frequency.exponentialRampToValueAtTime(200, audioCtx.currentTime + 0.04);
-        gain.gain.setValueAtTime(0.15, audioCtx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.04);
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start();
-        osc.stop(audioCtx.currentTime + 0.04);
-    } catch {
-        // ignore audio block
-    }
+function Icon({ name }: { name: 'expand' | 'close' | 'arrow' | 'check' | 'qr' | 'trophy' }) {
+  const paths = {
+    expand: 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5', close: 'm6 6 12 12M6 18 18 6',
+    arrow: 'M5 12h14m-6-6 6 6-6 6', check: 'm5 12 4 4L19 6',
+    qr: 'M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h3v3h3v3h-6zm6-3v3m-9 3v3',
+    trophy: 'M8 3h8v7a4 4 0 0 1-8 0V3zm0 2H4v3a4 4 0 0 0 4 4m8-7h4v3a4 4 0 0 1-4 4m-4 2v6m-4 1h8',
+  };
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
-function playVictoryFanfare(audioCtx: AudioContext | null) {
-    if (!audioCtx) return;
-    try {
-        const notes = [523.25, 659.25, 783.99, 1046.5]; // C5, E5, G5, C6
-        notes.forEach((freq, idx) => {
-            const osc = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
-            const start = audioCtx.currentTime + idx * 0.12;
-            osc.type = "triangle";
-            osc.frequency.setValueAtTime(freq, start);
-            gain.gain.setValueAtTime(0.2, start);
-            gain.gain.exponentialRampToValueAtTime(0.001, start + 0.4);
-            osc.connect(gain);
-            gain.connect(audioCtx.destination);
-            osc.start(start);
-            osc.stop(start + 0.45);
-        });
-    } catch {
-        // ignore
-    }
+function Progress({ value, total, label }: { value: number; total: number; label: string }) {
+  return <div className={s.progress} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={total || 1} aria-valuenow={value}>
+    <span style={{ width: `${total ? Math.min(100, value / total * 100) : 0}%` }} />
+  </div>;
+}
+
+function QrCode({ url }: { url: string }) {
+  const [failedUrl, setFailedUrl] = useState('');
+  return <div className={s.qrImage}>
+    {!url ? <span className={s.qrPlaceholder}>Preparing your QR code…</span> : failedUrl === url ?
+      <span className={s.qrPlaceholder}>Open the address below to join.</span> :
+      <Image src={`/api/qr?url=${encodeURIComponent(url)}`} width={640} height={640} unoptimized
+        alt="Scan QR code to join the game" onError={() => setFailedUrl(url)} />}
+  </div>;
+}
+
+function StageDialog({ title, onClose, children, className }: { title: string; onClose: () => void; children: ReactNode; className?: string }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+  return <dialog ref={ref} className={cx(s.dialog, className)} aria-label={title} onCancel={onClose}
+    onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <button type="button" className={s.closeButton} onClick={onClose} aria-label="Close dialog"><Icon name="close" /></button>
+    {children}
+  </dialog>;
+}
+
+function Leaderboard({ teams, leadingIds, awards }: { teams: Team[]; leadingIds: number[]; awards?: Record<number, number> }) {
+  return <ol className={s.leaderboard} aria-label="Leaderboard">
+    {teams.map((team, index) => {
+      const rank = teams.findIndex(t => t.score === team.score) + 1;
+      return <li key={team.id} className={cx(s.scoreRow, leadingIds.includes(team.id) && s.scoreLeader)}>
+        <span className={s.rank}>{index === 0 && team.score > 0 ? <Icon name="trophy" /> : String(rank).padStart(2, '0')}</span>
+        <span className={s.scoreIdentity}><strong>Table {team.id}</strong><small>{team.name}</small></span>
+        {(awards?.[team.id] ?? 0) > 0 && <span className={s.award}>+{awards![team.id]}</span>}
+        <span className={s.scoreValue}>{team.score}<small>pts</small></span>
+      </li>;
+    })}
+  </ol>;
 }
 
 export default function DisplayPage() {
-    const { state } = useGame();
-    const [isFullscreen, setIsFullscreen] = useState(false);
-    const [selectedCollectionTab, setSelectedCollectionTab] = useState<number>(state.currentCollection || 1);
-    const [loginUrl, setLoginUrl] = useState<string>("https://imposter.keyblocks.org");
-
-    useEffect(() => {
-        fetch("/api/config")
-            .then((r) => r.json())
-            .then((d) => {
-                if (d?.loginUrl) setLoginUrl(d.loginUrl);
-            })
-            .catch(() => {});
-    }, []);
-
-    // Spin Wheel state
-    const [showWheelModal, setShowWheelModal] = useState(false);
-    const [wheelTeams, setWheelTeams] = useState<Team[]>([]);
-    const [isSpinning, setIsSpinning] = useState(false);
-    const [wheelWinner, setWheelWinner] = useState<Team | null>(null);
-
-    // Audio Context Ref
-    const audioCtxRef = useRef<AudioContext | null>(null);
-
-    const getAudioContext = useCallback(() => {
-        if (!audioCtxRef.current && typeof window !== "undefined") {
-            const AudioContextClass =
-                window.AudioContext ||
-                (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-            if (AudioContextClass) {
-                audioCtxRef.current = new AudioContextClass();
-            }
-        }
-        if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
-            audioCtxRef.current.resume();
-        }
-        return audioCtxRef.current;
-    }, []);
-
-    // Sync selected collection tab with active collection
-    useEffect(() => {
-        if (state.currentCollection) {
-            setSelectedCollectionTab(state.currentCollection);
-        }
-    }, [state.currentCollection]);
-
-    // Fullscreen toggle
-    const toggleFullscreen = () => {
-        if (!document.fullscreenElement) {
-            document.documentElement.requestFullscreen().catch(() => { });
-            setIsFullscreen(true);
-        } else {
-            if (document.exitFullscreen) {
-                document.exitFullscreen().catch(() => { });
-            }
-            setIsFullscreen(false);
-        }
-    };
-
-    useEffect(() => {
-        const handleFsChange = () => {
-            setIsFullscreen(Boolean(document.fullscreenElement));
-        };
-        document.addEventListener("fullscreenchange", handleFsChange);
-        return () => document.removeEventListener("fullscreenchange", handleFsChange);
-    }, []);
-
-    const loggedInTeamNumbers = useMemo(
-        () => new Set(state.participants.map((p) => p.teamNumber)),
-        [state.participants]
-    );
-
-    const activeTeams = useMemo(() => {
-        if ((state.isGameRunning || state.currentRound > 0) && loggedInTeamNumbers.size > 0) {
-            return state.teams.filter((t) => loggedInTeamNumbers.has(t.id));
-        }
-        return state.teams;
-    }, [state.isGameRunning, state.currentRound, state.teams, loggedInTeamNumbers]);
-
-    // Compute leaderboard and tie detection
-    const sortedLeaderboard = useMemo(() => {
-        return [...activeTeams].sort((a, b) => b.score - a.score);
-    }, [activeTeams]);
-
-    const topScore = sortedLeaderboard[0]?.score ?? 0;
-    const tiedTopTeams = useMemo(() => {
-        if (sortedLeaderboard.length === 0 || topScore === 0) return [];
-        return sortedLeaderboard.filter((t) => t.score === topScore);
-    }, [sortedLeaderboard, topScore]);
-
-    const hasScoreTie = tiedTopTeams.length > 1;
-
-    // Active round data
-    const currentRound = state.rounds[state.currentRound - 1];
-
-    // Open wheel with tied teams (or all teams if no score yet)
-    const openSpinWheel = (teamsToSpin?: Team[]) => {
-        const teams = teamsToSpin && teamsToSpin.length > 1
-            ? teamsToSpin
-            : hasScoreTie
-                ? tiedTopTeams
-                : activeTeams.length > 1
-                    ? activeTeams
-                    : activeTeams;
-        setWheelTeams(teams);
-        setWheelWinner(null);
-        setShowWheelModal(true);
-    };
-
-    // Canvas-based wheel drawing & physics
-    const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const currentRotationRef = useRef(0);
-    const animFrameRef = useRef<number | null>(null);
-    const lastTickSectorRef = useRef<number>(-1);
-
-    const drawWheel = useCallback((rotationAngle: number) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-
-        const width = canvas.width;
-        const height = canvas.height;
-        const centerX = width / 2;
-        const centerY = height / 2;
-        const radius = Math.min(centerX, centerY) - 16;
-        const numSlices = wheelTeams.length;
-        if (numSlices === 0) return;
-
-        const sliceAngle = (2 * Math.PI) / numSlices;
-
-        ctx.clearRect(0, 0, width, height);
-
-        // Draw outer glow ring
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, radius + 8, 0, 2 * Math.PI);
-        ctx.fillStyle = "#1e293b";
-        ctx.shadowColor = "#f59e0b";
-        ctx.shadowBlur = 18;
-        ctx.fill();
-        ctx.restore();
-
-        // Draw slices
-        for (let i = 0; i < numSlices; i++) {
-            const angle = rotationAngle + i * sliceAngle;
-            ctx.beginPath();
-            ctx.moveTo(centerX, centerY);
-            ctx.arc(centerX, centerY, radius, angle, angle + sliceAngle);
-            ctx.closePath();
-            ctx.fillStyle = WHEEL_COLORS[i % WHEEL_COLORS.length];
-            ctx.fill();
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = "#ffffff40";
-            ctx.stroke();
-
-            // Draw label
-            ctx.save();
-            ctx.translate(centerX, centerY);
-            ctx.rotate(angle + sliceAngle / 2);
-            ctx.textAlign = "right";
-            ctx.fillStyle = "#ffffff";
-            ctx.font = "bold 15px sans-serif";
-            ctx.shadowColor = "#000000";
-            ctx.shadowBlur = 4;
-            const team = wheelTeams[i];
-            const labelText = `Table ${team?.id ?? i + 1}`;
-            ctx.fillText(labelText, radius - 20, 5);
-            ctx.restore();
-        }
-
-        // Draw center hub
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(centerX, centerY, 32, 0, 2 * Math.PI);
-        ctx.fillStyle = "#0f172a";
-        ctx.shadowColor = "#000000";
-        ctx.shadowBlur = 8;
-        ctx.fill();
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = "#f59e0b";
-        ctx.stroke();
-
-        ctx.fillStyle = "#f59e0b";
-        ctx.font = "bold 11px sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("IEEE", centerX, centerY);
-        ctx.restore();
-
-        // Draw top pointer (fixed at top pointing down)
-        ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(centerX, 2);
-        ctx.lineTo(centerX - 14, 28);
-        ctx.lineTo(centerX + 14, 28);
-        ctx.closePath();
-        ctx.fillStyle = "#ef4444";
-        ctx.shadowColor = "#000000";
-        ctx.shadowBlur = 6;
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = "#ffffff";
-        ctx.stroke();
-        ctx.restore();
-    }, [wheelTeams]);
-
-    useEffect(() => {
-        if (showWheelModal && canvasRef.current) {
-            drawWheel(currentRotationRef.current);
-        }
-    }, [showWheelModal, drawWheel]);
-
-    // Spin wheel execution
-    const startSpin = () => {
-        if (isSpinning || wheelTeams.length === 0) return;
-        const ctx = getAudioContext();
-        setIsSpinning(true);
-        setWheelWinner(null);
-
-        let speed = Math.random() * 0.18 + 0.35; // initial velocity
-        const friction = 0.988; // gentle deceleration
-        const sliceAngle = (2 * Math.PI) / wheelTeams.length;
-
-        const animate = () => {
-            currentRotationRef.current += speed;
-            speed *= friction;
-
-            // Calculate current slice under pointer (at top: 3*PI/2)
-            const pointerAngle = (3 * Math.PI) / 2;
-            const normalizedAngle =
-                (pointerAngle - (currentRotationRef.current % (2 * Math.PI)) + 2 * Math.PI) %
-                (2 * Math.PI);
-            const currentSector = Math.floor(normalizedAngle / sliceAngle) % wheelTeams.length;
-
-            // Tick sound on slice transition
-            if (currentSector !== lastTickSectorRef.current) {
-                lastTickSectorRef.current = currentSector;
-                playWheelTick(ctx);
-            }
-
-            drawWheel(currentRotationRef.current);
-
-            if (speed > 0.002) {
-                animFrameRef.current = requestAnimationFrame(animate);
-            } else {
-                // Spin finished!
-                setIsSpinning(false);
-                const winningTeam = wheelTeams[currentSector];
-                setWheelWinner(winningTeam);
-                playVictoryFanfare(ctx);
-            }
-        };
-
-        animFrameRef.current = requestAnimationFrame(animate);
-    };
-
-    useEffect(() => {
-        return () => {
-            if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
-        };
-    }, []);
-
-    return (
-        <main className="display-panel-screen">
-            <style>{`
-        .display-panel-screen {
-          --bg-dark: #071527;
-          --bg-card: #0c1e36;
-          --bg-card-border: #183359;
-          --gold: #f5a800;
-          --blue: #2563eb;
-          --emerald: #10b981;
-          --red: #ef4444;
-          --purple: #8b5cf6;
-          min-height: 100vh;
-          background: radial-gradient(circle at 50% 0%, #0d264a 0%, #061325 70%);
-          color: #f8fafc;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-          padding: 24px 32px;
-          display: flex;
-          flex-direction: column;
-        }
-        .header-glow {
-          box-shadow: 0 0 24px rgba(245, 168, 0, 0.15);
-        }
-      `}</style>
-
-            {/* TOP BAR: Title, Live Step Breadcrumb, Room Code & Fullscreen Toggle */}
-            <header className="flex flex-col lg:flex-row items-center justify-between gap-4 pb-6 border-b border-slate-700/60">
-                <div className="flex items-center gap-3">
-                    <div>
-                        <h1 className="text-2xl md:text-3xl font-black tracking-tight text-white mt-0.5">
-                            FIND THE IMPOSTER
-                        </h1>
-                    </div>
-                </div>
-
-                {/* STEP-BY-STEP GAME PROGRESSION BREADCRUMB */}
-                <div className="flex items-center gap-1 sm:gap-2 bg-slate-900/80 p-1.5 rounded-2xl border border-slate-700/80">
-                    {[
-                        { key: "setup", label: "1. Table Check-In", active: state.phase === "setup" },
-                        { key: "discussion", label: `2. Round ${state.currentRound || 1} Clues`, active: state.phase === "discussion" || state.phase === "round-start" },
-                        { key: "voting", label: "3. Voting", active: state.phase === "voting" },
-                        { key: "reveal", label: "4. Reveal & MVP", active: state.phase === "reveal" || state.phase === "finished" },
-                    ].map((step, idx) => (
-                        <div
-                            key={idx}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${step.active
-                                    ? "bg-amber-500 text-slate-950 shadow-md font-black animate-pulse"
-                                    : "text-slate-400"
-                                }`}
-                        >
-                            {step.active && <span>●</span>}
-                            <span>{step.label}</span>
-                        </div>
-                    ))}
-                </div>
-
-                {/* Controls: Fullscreen & Navigation */}
-                <div className="flex items-center gap-2">
-                    {hasScoreTie && (
-                        <button
-                            type="button"
-                            onClick={() => openSpinWheel(tiedTopTeams)}
-                            className="bg-purple-600 hover:bg-purple-500 text-white text-xs font-black px-3.5 py-2 rounded-xl transition shadow-lg flex items-center gap-1.5 cursor-pointer animate-bounce"
-                        >
-                            <span>🎡</span>
-                            <span>Tie-Breaker Wheel</span>
-                        </button>
-                    )}
-
-                    <button
-                        type="button"
-                        onClick={toggleFullscreen}
-                        className="bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold px-3 py-2 rounded-xl border border-slate-700 transition flex items-center gap-1.5 cursor-pointer"
-                    >
-                        <span>{isFullscreen ? "🗗 Exit Fullscreen" : "⛶ Fullscreen"}</span>
-                    </button>
-
-                    <Link
-                        href="/admin"
-                        className="bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-xs font-semibold px-3 py-2 rounded-xl border border-slate-700/80 transition"
-                    >
-                        Admin Panel ⚙
-                    </Link>
-                </div>
-            </header>
-
-            {/* DYNAMIC CONTENT AREA BASED ON ACTIVE STEP */}
-            <div className="flex-1 mt-6">
-                {/* ============================================================== */}
-                {/* STEP 1: SETUP & LOBBY CHECK-IN STATUS                          */}
-                {/* ============================================================== */}
-                {state.phase === "setup" && (
-                    <div className="space-y-6 animate-in fade-in duration-300">
-                        {/* Banner */}
-                        <div className="bg-gradient-to-r from-amber-500/10 via-amber-500/20 to-blue-500/10 border border-amber-500/30 rounded-3xl p-6 header-glow flex flex-col md:flex-row items-center justify-between gap-6">
-                            <div className="flex-1 text-center md:text-left">
-                                <span className="text-xs uppercase tracking-widest font-black text-amber-400 bg-amber-400/20 px-3 py-1 rounded-full border border-amber-400/30">
-                                    Join With Your Mobile Device
-                                </span>
-                                <h2 className="text-3xl md:text-5xl font-black text-white mt-3 mb-2">
-                                    Table Check-In Live
-                                </h2>
-                                <p className="text-sm md:text-base text-slate-300 max-w-xl">
-                                    Scan the QR code or go to{" "}
-                                    <a
-                                        href={loginUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-amber-400 underline font-mono font-bold hover:text-amber-300"
-                                    >
-                                        {loginUrl}
-                                    </a>
-                                    . Enter your <strong className="text-amber-400">Table Number</strong> and the <strong className="text-amber-400">4-letter code</strong> printed on your slip.
-                                </p>
-                                <div className="mt-4 flex items-center justify-center md:justify-start gap-6 text-xs text-slate-400 font-mono">
-                                    <span>Total Tables: <strong className="text-white text-sm">{state.numTeams}</strong></span>
-                                    <span>•</span>
-                                    <span>Active Participants: <strong className="text-amber-400 text-sm">{state.participants.length}</strong></span>
-                                </div>
-                            </div>
-
-                            {/* QR Code Card */}
-                            <div className="flex flex-col items-center justify-center bg-slate-900/90 border border-slate-700/80 p-4 rounded-2xl shadow-xl flex-shrink-0">
-                                <div className="bg-white p-2 rounded-xl shadow-inner">
-                                    <img
-                                        src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(loginUrl)}`}
-                                        alt="Scan QR Code to Join"
-                                        className="w-36 h-36 md:w-40 md:h-40 object-contain rounded"
-                                    />
-                                </div>
-                                <span className="mt-2 text-xs font-mono font-bold text-amber-400 tracking-wider">
-                                    SCAN TO JOIN
-                                </span>
-                                <span className="text-[10px] text-slate-400 font-mono max-w-[160px] truncate">
-                                    {loginUrl}
-                                </span>
-                            </div>
-                        </div>
-
-                        {/* Tables Check-In Status Cards */}
-                        <div>
-                            <div className="flex items-center justify-between mb-3 px-1">
-                                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-400">
-                                    Registered Tables &amp; Player Attendance
-                                </h3>
-                                <span className="text-xs font-mono text-emerald-400">
-                                    {state.teams.filter((t) => state.participants.some((p) => p.teamNumber === t.id)).length} of {state.teams.length} Tables Checked In
-                                </span>
-                            </div>
-
-                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
-                                {state.teams.map((team) => {
-                                    const teamPlayers = state.participants.filter((p) => p.teamNumber === team.id);
-                                    const isCheckedIn = teamPlayers.length > 0;
-
-                                    return (
-                                        <div
-                                            key={team.id}
-                                            className={`p-4 rounded-2xl border transition-all ${isCheckedIn
-                                                    ? "bg-slate-800/90 border-emerald-500/50 shadow-md shadow-emerald-950/20"
-                                                    : "bg-slate-900/60 border-slate-800 opacity-60"
-                                                }`}
-                                        >
-                                            <div className="flex items-center justify-between">
-                                                <span className="text-xs font-mono font-bold text-slate-400">
-                                                    Table {team.id}
-                                                </span>
-                                                {isCheckedIn ? (
-                                                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-                                                ) : (
-                                                    <span className="w-2.5 h-2.5 rounded-full bg-slate-600" />
-                                                )}
-                                            </div>
-
-                                            <div className="my-2">
-                                                <div className="text-2xl font-black text-white">
-                                                    {teamPlayers.length}
-                                                </div>
-                                                <p className="text-[10px] text-slate-400 uppercase font-semibold">
-                                                    {teamPlayers.length === 1 ? "Player" : "Players"}
-                                                </p>
-                                            </div>
-
-                                            <div className="pt-2 border-t border-slate-700/50 flex items-center justify-between">
-                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${isCheckedIn ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-800 text-slate-500"
-                                                    }`}>
-                                                    {isCheckedIn ? "✓ Ready" : "Waiting"}
-                                                </span>
-                                                <span className="text-[10px] font-mono text-slate-500">
-                                                    {team.name}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {/* ============================================================== */}
-                {/* STEP 2: DISCUSSION & CLUE COLLECTION TABLE                     */}
-                {/* ============================================================== */}
-                {(state.phase === "discussion" || state.phase === "round-start") && (
-                    <div className="space-y-6 animate-in fade-in duration-300">
-                        {/* Status Header */}
-                        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 flex flex-col md:flex-row items-center justify-between gap-4">
-                            <div>
-                                <div className="flex items-center gap-2 mb-1">
-                                    <span className="bg-blue-600 text-white text-[11px] font-extrabold uppercase px-2.5 py-0.5 rounded-full">
-                                        Round {state.currentRound}
-                                    </span>
-                                    <span className="bg-purple-600 text-white text-[11px] font-extrabold uppercase px-2.5 py-0.5 rounded-full">
-                                        Collection {state.currentCollection} of 3
-                                    </span>
-                                </div>
-                                <h2 className="text-2xl md:text-3xl font-black text-white">
-                                    Live Clue Gathering
-                                </h2>
-                                <p className="text-xs md:text-sm text-slate-400 mt-1">
-                                    Tables submit up to 3 words each collection loop. Watch clues appear live on screen!
-                                </p>
-                            </div>
-
-                            {/* Collection Selector Tabs for display view */}
-                            <div className="flex items-center gap-1.5 bg-slate-950/80 p-1.5 rounded-2xl border border-slate-800">
-                                {[1, 2, 3].map((num) => {
-                                    const isCurrent = state.currentCollection === num;
-                                    const isSelected = selectedCollectionTab === num;
-                                    const count = state.submissions.filter(
-                                        (s) => s.roundNumber === state.currentRound && s.collectionNumber === num
-                                    ).length;
-
-                                    return (
-                                        <button
-                                            key={num}
-                                            type="button"
-                                            onClick={() => setSelectedCollectionTab(num)}
-                                            className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${isSelected
-                                                    ? "bg-purple-600 text-white shadow-md font-black"
-                                                    : "text-slate-400 hover:text-white hover:bg-slate-800"
-                                                }`}
-                                        >
-                                            <span>Collection {num}</span>
-                                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isCurrent ? "bg-amber-400 text-slate-950 font-black" : "bg-slate-800 text-slate-300"
-                                                }`}>
-                                                {count}/{activeTeams.length}
-                                            </span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                        </div>
-
-                        {/* Team Clues Grid (NO IMPOSTER REVEALED!) */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                            {activeTeams.map((team) => {
-                                const subForCol = state.submissions.find(
-                                    (s) =>
-                                        s.teamNumber === team.id &&
-                                        s.roundNumber === state.currentRound &&
-                                        s.collectionNumber === selectedCollectionTab
-                                );
-
-                                const hasSubmitted = Boolean(subForCol);
-
-                                return (
-                                    <div
-                                        key={team.id}
-                                        className={`p-5 rounded-2xl border transition-all ${hasSubmitted
-                                                ? "bg-slate-900/90 border-purple-500/40 shadow-md shadow-purple-950/20"
-                                                : "bg-slate-900/40 border-slate-800/80"
-                                            }`}
-                                    >
-                                        <div className="flex items-center justify-between pb-3 border-b border-slate-800/80">
-                                            <div className="flex items-center gap-2">
-                                                <span className="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center">
-                                                    {team.id}
-                                                </span>
-                                                <span className="font-bold text-sm text-white">Table {team.id}</span>
-                                            </div>
-                                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${hasSubmitted ? "bg-emerald-500/20 text-emerald-400" : "bg-slate-800 text-slate-500"
-                                                }`}>
-                                                {hasSubmitted ? "✓ Submitted" : "⏳ Thinking"}
-                                            </span>
-                                        </div>
-
-                                        <div className="mt-4 min-h-[56px] flex flex-col justify-center">
-                                            <p className="text-[10px] font-mono uppercase tracking-wider text-slate-400 mb-1">
-                                                Collection {selectedCollectionTab} Clue:
-                                            </p>
-                                            {hasSubmitted ? (
-                                                <p className="font-mono text-xl font-black text-amber-400 tracking-wide">
-                                                    &quot;{subForCol?.answer}&quot;
-                                                </p>
-                                            ) : (
-                                                <p className="text-sm italic text-slate-600 font-mono">
-                                                    Waiting for submission...
-                                                </p>
-                                            )}
-                                        </div>
-
-                                        {hasSubmitted && subForCol?.timeFormatted && (
-                                            <p className="text-[10px] font-mono text-slate-500 text-right mt-2">
-                                                {subForCol.timeFormatted}
-                                            </p>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-                )}
-
-                {/* ============================================================== */}
-                {/* STEP 3: VOTING PHASE IN PROGRESS                               */}
-                {/* ============================================================== */}
-                {state.phase === "voting" && (
-                    <div className="space-y-6 animate-in fade-in duration-300">
-                        <div className="bg-gradient-to-r from-red-500/10 via-amber-500/15 to-purple-500/10 border border-red-500/30 rounded-3xl p-8 text-center header-glow">
-                            <span className="text-xs uppercase tracking-widest font-black text-red-400 bg-red-400/20 px-3 py-1 rounded-full border border-red-400/30">
-                                Active Phase · Voting In Progress
-                            </span>
-                            <h2 className="text-4xl md:text-6xl font-black text-white mt-3 mb-2">
-                                Who Is The Imposter?
-                            </h2>
-                            <p className="text-sm md:text-base text-slate-300 max-w-xl mx-auto">
-                                All tables are currently voting on their mobile devices. Votes remain secret until the final reveal!
-                            </p>
-
-                            {/* Live Voted Counter */}
-                            <div className="mt-6 inline-flex items-center gap-3 bg-slate-900/90 px-6 py-3 rounded-2xl border border-slate-700">
-                                <span className="text-2xl">🗳️</span>
-                                <div className="text-left">
-                                    <p className="text-xs font-mono uppercase text-slate-400">Total Votes Cast</p>
-                                    <p className="text-2xl font-black text-amber-400">
-                                        {activeTeams.filter((t) => t.votedFor !== null && t.votedFor !== undefined).length} / {activeTeams.length} Tables
-                                    </p>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Voting Grid showing which tables have locked in their vote */}
-                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
-                            {activeTeams.map((team) => {
-                                const hasVoted = team.votedFor !== null && team.votedFor !== undefined;
-                                return (
-                                    <div
-                                        key={team.id}
-                                        className={`p-4 rounded-2xl border text-center transition-all ${hasVoted
-                                                ? "bg-slate-800 border-emerald-500/40 shadow-md shadow-emerald-950/20"
-                                                : "bg-slate-900/50 border-slate-800 animate-pulse"
-                                            }`}
-                                    >
-                                        <span className="w-8 h-8 rounded-lg bg-amber-500 text-slate-950 font-black text-sm flex items-center justify-center mx-auto mb-2">
-                                            {team.id}
-                                        </span>
-                                        <p className="font-bold text-sm text-white">{team.name}</p>
-                                        <span className={`inline-block mt-2 text-[10px] font-bold px-2 py-0.5 rounded-full ${hasVoted ? "bg-emerald-500/20 text-emerald-400" : "bg-amber-500/20 text-amber-400"
-                                            }`}>
-                                            {hasVoted ? "✓ Vote Locked" : "⏳ Deciding..."}
-                                        </span>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-                )}
-
-                {/* ============================================================== */}
-                {/* STEP 4: REVEAL & WINNERS (WITH SPIN WHEEL TRIGGER)              */}
-                {/* ============================================================== */}
-                {(state.phase === "reveal" || state.phase === "finished") && (
-                    <div className="space-y-6 animate-in fade-in duration-300">
-                        {/* Big Reveal Banner */}
-                        <div className="bg-gradient-to-r from-amber-500/20 via-purple-500/20 to-blue-500/20 border border-amber-500/40 rounded-3xl p-8 text-center header-glow">
-                            <span className="text-xs uppercase tracking-widest font-black text-amber-400 bg-amber-400/20 px-3 py-1 rounded-full border border-amber-400/30">
-                                {state.phase === "finished" ? "🏆 Final Tournament Results" : `Round ${state.currentRound} Results`}
-                            </span>
-                            <h2 className="text-3xl md:text-5xl font-black text-white mt-3 mb-2">
-                                {currentRound?.winner === "hunters"
-                                    ? "🎉 The Hunters Caught The Imposter!"
-                                    : "🤫 The Imposter Escaped Undetected!"}
-                            </h2>
-
-                            {/* Reveal cards: Imposter Table & Secret Word & High Score */}
-                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 max-w-4xl mx-auto mt-6 text-left">
-                                <div className="p-4 bg-slate-900/90 border border-red-500/40 rounded-2xl shadow-lg">
-                                    <p className="text-[10px] uppercase font-mono text-red-400 font-bold">Imposter Table</p>
-                                    <p className="text-2xl font-black text-red-400 mt-1">
-                                        Table {currentRound?.imposterTeamId || "—"}
-                                    </p>
-                                    <p className="text-[10px] text-slate-400 mt-1">
-                                        {currentRound?.winner === "imposters" ? "Surviving Bonus: +3 pts" : "Eliminated by Hunters"}
-                                    </p>
-                                </div>
-                                <div className="p-4 bg-slate-900/90 border border-blue-500/40 rounded-2xl shadow-lg">
-                                    <p className="text-[10px] uppercase font-mono text-blue-400 font-bold">Secret Word</p>
-                                    <p className="font-mono text-2xl font-black text-blue-400 mt-1">
-                                        {currentRound?.word || "—"}
-                                    </p>
-                                    <p className="text-[10px] text-slate-400 mt-1 truncate">
-                                        Tech Concept
-                                    </p>
-                                </div>
-                                <div className="p-4 bg-slate-900/90 border border-amber-500/40 rounded-2xl shadow-lg">
-                                    <p className="text-[10px] uppercase font-mono text-amber-400 font-bold">Hint Given</p>
-                                    <p className="text-xs italic font-semibold text-amber-300 mt-1 line-clamp-2">
-                                        &quot;{currentRound?.hint || "—"}&quot;
-                                    </p>
-                                </div>
-                                <div className="p-4 bg-slate-900/90 border border-purple-500/50 rounded-2xl shadow-lg bg-gradient-to-br from-purple-950/40 to-slate-900">
-                                    <p className="text-[10px] uppercase font-mono text-purple-300 font-bold">Tournament High Score</p>
-                                    <p className="text-2xl font-black text-amber-400 mt-1">
-                                        {topScore} pts
-                                    </p>
-                                    <p className="text-[10px] text-purple-300 mt-1 font-bold">
-                                        Leader: {tiedTopTeams.map((t) => `Table ${t.id}`).join(", ") || "—"}
-                                    </p>
-                                </div>
-                            </div>
-
-                            {/* Tie-Breaker alert button if there is a tie */}
-                            {hasScoreTie && (
-                                <div className="mt-6 p-4 bg-purple-900/30 border border-purple-500/50 rounded-2xl inline-flex flex-col sm:flex-row items-center gap-3">
-                                    <span className="text-xl">⚠️</span>
-                                    <p className="text-xs text-purple-200">
-                                        <strong>Score Tie Detected!</strong> {tiedTopTeams.map((t) => `Table ${t.id}`).join(" and ")} are tied for 1st Place!
-                                    </p>
-                                    <button
-                                        type="button"
-                                        onClick={() => openSpinWheel(tiedTopTeams)}
-                                        className="bg-purple-600 hover:bg-purple-500 text-white font-black text-xs px-4 py-2 rounded-xl transition cursor-pointer"
-                                    >
-                                        🎡 Spin Tie-Breaker Wheel →
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-
-                        {/* PER-ROUND BREAKDOWN CARDS (REVEAL OF IMPOSTER, WINNER & HIGH SCORE FOR EACH ROUND) */}
-                        {state.rounds.some((r) => r.isRevealed) && (
-                            <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-md space-y-4">
-                                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-                                    <div>
-                                        <h3 className="text-lg font-black text-white flex items-center gap-2">
-                                            <span>📜 Per-Round Breakdown</span>
-                                            <span className="text-xs font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full">
-                                                Imposter · Winner · High Score
-                                            </span>
-                                        </h3>
-                                        <p className="text-xs text-slate-400">
-                                            Summary of each completed round before the final winner presentation.
-                                        </p>
-                                    </div>
-                                    <span className="text-xs font-mono text-purple-300 bg-purple-950/60 border border-purple-800 px-3 py-1 rounded-full">
-                                        {state.rounds.filter((r) => r.isRevealed).length} of {state.totalRounds} Rounds Logged
-                                    </span>
-                                </div>
-
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                    {state.rounds
-                                        .filter((r) => r.isRevealed)
-                                        .map((r) => {
-                                            const isCurrent = r.number === state.currentRound;
-                                            return (
-                                                <div
-                                                    key={r.number}
-                                                    className={`p-5 rounded-2xl border transition-all ${
-                                                        isCurrent
-                                                            ? "bg-purple-950/20 border-purple-500/50 shadow-md ring-1 ring-purple-500/30"
-                                                            : "bg-slate-950/60 border-slate-800"
-                                                    }`}
-                                                >
-                                                    <div className="flex items-center justify-between mb-3">
-                                                        <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-mono text-xs font-black">
-                                                            Round {r.number}
-                                                        </span>
-                                                        <span className="font-bold text-xs text-red-400 bg-red-500/10 border border-red-500/30 px-2.5 py-0.5 rounded-full">
-                                                            🕵️ Imposter: Table {r.imposterTeamId}
-                                                        </span>
-                                                    </div>
-
-                                                    <div className="space-y-2 text-xs">
-                                                        <div className="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800/80">
-                                                            <p className="text-[10px] uppercase font-mono text-slate-400 font-bold">Word &amp; Hint</p>
-                                                            <p className="font-mono font-bold text-purple-300 text-sm mt-0.5">{r.word}</p>
-                                                            <p className="text-[11px] text-slate-400 italic truncate">&quot;{r.hint}&quot;</p>
-                                                        </div>
-
-                                                        <div className="flex items-center justify-between pt-1">
-                                                            <span className="text-slate-400">Round Winner:</span>
-                                                            <span className={`font-bold ${
-                                                                r.winner === "hunters" ? "text-emerald-400" : "text-amber-400"
-                                                            }`}>
-                                                                {r.winner === "hunters" ? "🎯 Hunters Caught" : "🤫 Imposter Survived"}
-                                                            </span>
-                                                        </div>
-
-                                                        {r.firstCorrectTeamId && (
-                                                            <div className="flex items-center justify-between">
-                                                                <span className="text-slate-400">Fastest Hunter:</span>
-                                                                <span className="font-bold text-blue-400">⚡ Table {r.firstCorrectTeamId}</span>
-                                                            </div>
-                                                        )}
-
-                                                        <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-                                                            <span className="text-slate-400 font-medium">Round High Score:</span>
-                                                            <span className="font-mono font-black text-amber-400 text-sm">
-                                                                {r.highestScoreAfterRound ?? 0} pts
-                                                                {r.topTeamIdsAfterRound && r.topTeamIdsAfterRound.length > 0 && (
-                                                                    <span className="text-[10px] text-slate-400 font-normal ml-1">
-                                                                        (T{r.topTeamIdsAfterRound.join(", ")})
-                                                                    </span>
-                                                                )}
-                                                            </span>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            );
-                                        })}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* LEADERBOARD & REVEAL DETAILS */}
-                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                            {/* Leaderboard Table */}
-                            <div className="lg:col-span-2 bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-md">
-                                <div className="flex items-center justify-between mb-4">
-                                    <div>
-                                        <h3 className="text-base font-black text-white">🏆 Team Leaderboard</h3>
-                                        <p className="text-xs text-slate-400">Total accumulated score across rounds</p>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => openSpinWheel(activeTeams)}
-                                        className="bg-slate-800 hover:bg-slate-700 text-amber-400 text-xs font-bold px-3 py-1.5 rounded-xl border border-slate-700 transition flex items-center gap-1.5 cursor-pointer"
-                                    >
-                                        <span>🎡 Spin for Prize</span>
-                                    </button>
-                                </div>
-
-                                <div className="divide-y divide-slate-800/80">
-                                    {sortedLeaderboard.map((team, rank) => {
-                                        const isTop = rank === 0;
-                                        return (
-                                            <div
-                                                key={team.id}
-                                                className={`py-3.5 px-3 flex items-center justify-between rounded-xl transition ${isTop ? "bg-amber-500/10 font-bold" : "hover:bg-slate-800/40"
-                                                    }`}
-                                            >
-                                                <div className="flex items-center gap-3">
-                                                    <span
-                                                        className={`w-7 h-7 rounded-lg text-xs font-black flex items-center justify-center ${rank === 0
-                                                                ? "bg-amber-500 text-slate-950 shadow-md"
-                                                                : rank === 1
-                                                                    ? "bg-slate-300 text-slate-950"
-                                                                    : rank === 2
-                                                                        ? "bg-amber-700 text-white"
-                                                                        : "bg-slate-800 text-slate-400"
-                                                            }`}
-                                                    >
-                                                        {rank + 1}
-                                                    </span>
-                                                    <div>
-                                                        <p className="text-sm font-bold text-white">Table {team.id}</p>
-                                                        <p className="text-[10px] font-mono text-slate-400">{team.name}</p>
-                                                    </div>
-                                                </div>
-
-                                                <div className="flex items-center gap-3">
-                                                    {team.isImposter && (
-                                                        <span className="text-[10px] bg-red-500/20 text-red-400 border border-red-500/30 px-2 py-0.5 rounded-full font-bold">
-                                                            Imposter
-                                                        </span>
-                                                    )}
-                                                    <span className="text-xl font-black text-amber-400">
-                                                        {team.score} pts
-                                                    </span>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-
-                            {/* Round MVP & Speed Deduction Card */}
-                            <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-md space-y-4">
-                                <h3 className="text-base font-black text-white">🎯 Round Statistics</h3>
-
-                                <div className="p-4 bg-slate-950/70 border border-slate-800 rounded-2xl">
-                                    <p className="text-[10px] uppercase font-mono text-slate-400">First Correct Deduction</p>
-                                    {currentRound?.firstCorrectTeamId ? (
-                                        <div className="mt-2">
-                                            <p className="text-xl font-black text-emerald-400">
-                                                🥇 Table {currentRound.firstCorrectTeamId}
-                                            </p>
-                                            <p className="text-xs text-slate-400 mt-0.5">
-                                                First team to identify the imposter!
-                                            </p>
-                                        </div>
-                                    ) : (
-                                        <p className="text-xs text-slate-500 italic mt-1">No table guessed correctly.</p>
-                                    )}
-                                </div>
-
-                                <div className="p-4 bg-slate-950/70 border border-slate-800 rounded-2xl">
-                                    <p className="text-[10px] uppercase font-mono text-slate-400">Votes Received by Imposter</p>
-                                    <p className="text-2xl font-black text-white mt-1">
-                                        {currentRound
-                                            ? Object.values(currentRound.votes).filter((v) => currentRound.imposterTeamIds.includes(v)).length
-                                            : 0}{" "}
-                                        <span className="text-xs text-slate-400 font-normal font-sans">votes</span>
-                                    </p>
-                                </div>
-
-                                <div className="p-4 bg-purple-950/20 border border-purple-500/30 rounded-2xl text-center">
-                                    <p className="text-xs text-purple-300 font-bold mb-2">Need a Tie-Breaker?</p>
-                                    <button
-                                        type="button"
-                                        onClick={() => openSpinWheel()}
-                                        className="w-full bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs py-2.5 rounded-xl transition shadow-md cursor-pointer flex items-center justify-center gap-1.5"
-                                    >
-                                        <span>🎡</span>
-                                        <span>Launch Spin Wheel</span>
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                )}
+  const { state, isReady, connection } = useGame();
+  const [loginUrl, setLoginUrl] = useState('');
+  const [fullscreen, setFullscreen] = useState(false);
+  const [screenError, setScreenError] = useState('');
+  const [selection, setSelection] = useState({ round: -1, collection: -1, selected: 1 });
+  const [popup, setPopup] = useState<{ scope: string; type: 'qr' | 'clue' | 'wheel'; teamId?: number } | null>(null);
+  const scope = `${state.gameId}:${state.currentRound}:${state.currentCollection}:${state.phase}`;
+  const activePopup = popup?.scope === scope ? popup : null;
+  const closePopup = useCallback(() => setPopup(null), []);
+  const openPopup = (type: 'qr' | 'clue' | 'wheel', teamId?: number) => setPopup({ scope, type, teamId });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/config', { cache: 'no-store', signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('Config unavailable');
+        const config = await response.json();
+        setLoginUrl(normalizeJoinUrl(config.loginUrl || '') || window.location.origin);
+      })
+      .catch(() => { if (!controller.signal.aborted) setLoginUrl(window.location.origin); });
+    return () => controller.abort();
+  }, []);
+  useEffect(() => {
+    const update = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, []);
+  const toggleFullscreen = async () => {
+    setScreenError('');
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch { setScreenError('Fullscreen is unavailable in this browser. You can still use the stage display.'); }
+  };
+
+  const counts = useMemo(() => {
+    const result = new Map<number, number>();
+    state.participants.forEach(player => result.set(player.teamNumber, (result.get(player.teamNumber) || 0) + 1));
+    return result;
+  }, [state.participants]);
+  const teams = state.teams;
+  const readyTables = teams.filter(team => counts.has(team.id)).length;
+  const standings = [...teams].sort((a, b) => b.score - a.score || a.id - b.id);
+  const topScore = standings[0]?.score || 0;
+  const leaders = topScore > 0 ? standings.filter(team => team.score === topScore) : [];
+  const leaderIds = leaders.map(team => team.id);
+  const round = state.rounds[state.currentRound - 1];
+  const selectedCollection = selection.round === state.currentRound && selection.collection === state.currentCollection ? selection.selected : state.currentCollection;
+  const clues = state.submissions.filter(sub => sub.roundNumber === state.currentRound && sub.collectionNumber === selectedCollection);
+  const submittedTeams = new Map(clues.map(clue => [clue.teamNumber, clue]));
+  const votedCount = teams.filter(hasVoted).length;
+  const isResults = state.phase === 'reveal' || state.phase === 'finished';
+  const isFinished = state.phase === 'finished';
+  const activeStep = state.phase === 'setup' ? 0 : ['round-start', 'discussion'].includes(state.phase) ? 1 : state.phase === 'voting' ? 2 : 3;
+  const steps = ['Check in', 'Share clues', 'Cast your vote', 'The reveal'];
+  const spotlitClue = submittedTeams.get(activePopup?.teamId ?? 0);
+  const imposters = round?.imposterTeamIds.length ? round.imposterTeamIds : round?.imposterTeamId ? [round.imposterTeamId] : [];
+  const showTimer = ['discussion', 'voting'].includes(state.phase) && (state.timerIsRunning || state.timerFinished);
+
+  return <main className={s.page} data-many-tables={teams.length > 8}>
+    <div className={s.shell}>
+      <header className={s.header}>
+        <div className={s.brand}>
+          <span className={s.brandMark} aria-hidden="true"><i /><i /></span>
+          <div><span className={s.eyebrow}>THE ROOM IS YOUR PLAYGROUND</span><h1>FIND THE IMPOSTER</h1></div>
+        </div>
+        <div className={s.headerActions}>
+          <span className={cx(s.liveBadge, connection !== 'connected' && s.offlineBadge)}><i />{connection === 'connected' ? 'Live display' : 'Reconnecting'}</span>
+          <button type="button" className={s.controlButton} onClick={() => void toggleFullscreen()}><Icon name="expand" />{fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
+          <Link className={s.adminLink} href="/admin">Host controls <Icon name="arrow" /></Link>
+        </div>
+      </header>
+
+      <nav className={s.stageNav} aria-label="Game progress"><ol>
+        {steps.map((step, index) => <li key={step} className={cx(index === activeStep && s.currentStep, index < activeStep && s.completeStep)} aria-current={index === activeStep ? 'step' : undefined}>
+          <span>{index < activeStep ? <Icon name="check" /> : String(index + 1).padStart(2, '0')}</span>{step}
+        </li>)}
+      </ol><span className={s.roundLabel}>{state.currentRound > 0 ? `ROUND ${String(state.currentRound).padStart(2, '0')} / ${String(state.totalRounds).padStart(2, '0')}` : 'THE GAME IS ABOUT TO BEGIN'}</span></nav>
+      {screenError && <p role="alert" className={s.screenError}>{screenError}</p>}
+
+      {!isReady ? <section className={s.loadingPanel}><span className={s.eyebrow}>GETTING THE ROOM READY</span><h2>Connecting to the game…</h2><p>The latest tables and round will appear here.</p></section> :
+        state.phase === 'setup' ? <>
+          <section className={s.joinHero} aria-labelledby="join-heading">
+            <div className={s.joinCopy}>
+              <span className={s.pill}><i />TAKE YOUR SEAT. JOIN YOUR TEAM.</span>
+              <h2 id="join-heading">Your table.<br /><em>Your team.</em></h2>
+              <p>One of you is hiding something.<br />Let’s find out who.</p>
+              <ol className={s.joinSteps}>
+                <li><span>01</span><p>Scan the QR code with your phone.</p></li>
+                <li><span>02</span><p>Enter your table number and the <strong>4-letter code</strong> on your slip.</p></li>
+                <li><span>03</span><p>Keep your screen ready. The host will start the round.</p></li>
+              </ol>
             </div>
+            <div className={s.joinPanel}>
+              <span className={s.qrCaption}>YOUR WAY INTO THE GAME</span>
+              <button className={s.qrButton} type="button" onClick={() => openPopup('qr')} aria-label="Enlarge QR code"><QrCode url={loginUrl} /></button>
+              <a href={loginUrl || undefined} className={s.joinAddress} target="_blank" rel="noreferrer">{joinAddress(loginUrl) || 'Getting the game address…'}</a>
+              <button type="button" className={s.enlargeLink} onClick={() => openPopup('qr')}><Icon name="expand" />Enlarge QR code</button>
+            </div>
+          </section>
 
-            {/* ============================================================== */}
-            {/* TIE-BREAKER INTERACTIVE SPIN WHEEL MODAL                        */}
-            {/* ============================================================== */}
-            {showWheelModal && (
-                <div
-                    className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in"
-                    role="dialog"
-                    aria-modal="true"
-                >
-                    <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 text-center shadow-2xl relative">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                if (!isSpinning) setShowWheelModal(false);
-                            }}
-                            disabled={isSpinning}
-                            className="absolute top-4 right-4 text-slate-400 hover:text-white text-xl font-bold cursor-pointer disabled:opacity-40"
-                        >
-                            ×
-                        </button>
+          <section className={s.rosterSection} aria-labelledby="roster-heading">
+            <div className={s.sectionHeading}><div><span className={s.eyebrow}>THE ROOM IS FILLING UP</span><h3 id="roster-heading">Who’s at the table?</h3></div>
+              <div className={s.roomStats}><span><strong>{state.participants.length}</strong> players checked in</span><span><strong>{readyTables}<small> / {teams.length}</small></strong> tables ready</span></div>
+            </div>
+            <Progress value={readyTables} total={teams.length} label="Tables checked in" />
+            <div className={cx(s.rosterGrid, teams.length > 8 && s.denseGrid)}>
+              {teams.map(team => {
+                const count = counts.get(team.id) || 0;
+                return <article key={team.id} className={cx(s.tableCard, count > 0 && s.readyCard)}>
+                  <div className={s.tableCardTop}><span>TABLE</span><span className={cx(s.tableState, count > 0 && s.tableReady)}>{count ? <><Icon name="check" />Ready</> : 'Waiting'}</span></div>
+                  <div className={s.tableCardBody}><strong>{String(team.id).padStart(2, '0')}</strong><span><b>{count}</b> {count === 1 ? 'player' : 'players'}</span></div>
+                  <p>{team.name}</p>
+                </article>;
+              })}
+            </div>
+          </section>
+          <aside className={s.howItWorks}><span className={s.eyebrow}>HOW THE GAME GOES</span>
+            <div><b>Get your role.</b><span>Word for hunters. Hint for imposters.</span></div>
+            <div><b>Play it cool.</b><span>Share a clue in one to three words.</span></div>
+            <div><b>Trust your instincts.</b><span>One vote per table. Then the reveal.</span></div>
+          </aside>
+        </> : ['discussion', 'round-start'].includes(state.phase) ? <>
+          <section className={s.phaseHeader}><div><span className={s.pill}>ROUND {state.currentRound} · COLLECTION {state.currentCollection} OF 3</span><h2>Say a little.<br /><em>Reveal a lot.</em></h2><p>Up to three words. Every clue counts.</p></div>
+            <div className={s.phaseProgress}><span className={s.eyebrow}>COLLECTION {selectedCollection} CLUES</span><strong>{clues.length}<small> / {teams.length}</small></strong><Progress value={clues.length} total={teams.length} label="Clues submitted" /><span>{selectedCollection < state.currentCollection ? 'Clues from an earlier collection.' : selectedCollection > state.currentCollection ? 'This collection will open later.' : clues.length === teams.length ? 'Every table has shared a clue.' : `${teams.length - clues.length} ${teams.length - clues.length === 1 ? 'table is' : 'tables are'} still thinking.`}</span></div>
+          </section>
+          <div className={s.boardToolbar}><div className={s.collectionTabs} role="group" aria-label="Clue collections">{[1, 2, 3].map(number => <button key={number} type="button" aria-pressed={selectedCollection === number}
+            className={cx(selectedCollection === number && s.selectedTab)} onClick={() => setSelection({ round: state.currentRound, collection: state.currentCollection, selected: number })}>
+            Collection {number}{number === state.currentCollection && <span>LIVE</span>}
+          </button>)}</div><span className={s.boardHint}>Select a clue to spotlight it.</span></div>
+          <div className={cx(s.clueGrid, teams.length > 8 && s.denseGrid)}>
+            {teams.map(team => {
+              const clue = submittedTeams.get(team.id);
+              return <button type="button" key={team.id} disabled={!clue} onClick={() => openPopup('clue', team.id)} className={cx(s.clueCard, !!clue && s.submittedCard)} aria-label={`Spotlight Table ${team.id} clue`}>
+                <div className={s.clueCardTop}><span className={s.tableNumber}>{String(team.id).padStart(2, '0')}</span><span>Table {team.id}</span><span className={s.clueState}>{clue ? <Icon name="check" /> : 'Thinking'}</span></div>
+                <p className={cx(s.clueText, !clue && s.waitingClue)}>{clue?.answer || 'A little mystery…'}</p>
+                <small>{clue ? `Collection ${selectedCollection} · ${clue.timeFormatted}` : 'Waiting for a clue'}</small>
+              </button>;
+            })}
+          </div>
+        </> : state.phase === 'voting' ? <>
+          <section className={cx(s.phaseHeader, s.voteHeader)}><div><span className={s.pill}>TRUST YOUR TABLE. MAKE YOUR CALL.</span><h2>Someone’s<br /><em>bluffing.</em></h2><p>Discuss together. Lock in one vote on your phone.<br />Vote choices stay hidden until the reveal.</p></div>
+            <div className={s.phaseProgress}><span className={s.eyebrow}>VOTES LOCKED IN</span><strong>{votedCount}<small> / {teams.length}</small></strong><Progress value={votedCount} total={teams.length} label="Tables that have voted" /><span>{votedCount === teams.length ? 'All votes are in. The reveal is next.' : 'The room is making its decision.'}</span></div>
+          </section>
+          <div className={cx(s.rosterGrid, teams.length > 8 && s.denseGrid)}>{teams.map(team => <article key={team.id} className={cx(s.tableCard, hasVoted(team) && s.readyCard)}>
+            <div className={s.tableCardTop}><span>TABLE</span><span className={cx(s.tableState, hasVoted(team) && s.tableReady)}>{hasVoted(team) ? <><Icon name="check" />Vote locked</> : 'Deciding'}</span></div>
+            <div className={s.tableCardBody}><strong>{String(team.id).padStart(2, '0')}</strong></div><p>{team.name}</p>
+          </article>)}</div>
+          <p className={s.waitingHost}>The host will reveal the imposters when voting closes.</p>
+        </> : isResults ? <>
+          <section className={cx(s.resultsHero, isFinished && s.finalHero)}>
+            <div><span className={s.pill}>{isFinished ? 'THE FINAL STANDINGS' : `ROUND ${state.currentRound} · THE REVEAL`}</span>
+              <h2>{isFinished ? leaders.length > 1 ? <>A finish<br /><em>worth sharing.</em></> : <>We have<br /><em>a winner.</em></> : round?.winner === 'hunters' ? <>Caught<br /><em>in the act.</em></> : <>They fooled<br /><em>the room.</em></>}</h2>
+              <p>{isFinished ? 'Great clues. Bold guesses. One unforgettable room.' : round?.winner === 'hunters' ? 'The hunters found an imposter. Nice detective work.' : 'The imposters blended in and survived the round.'}</p>
+            </div>
+            {isFinished ? <div className={s.winnerSpotlight}><Icon name="trophy" /><span className={s.eyebrow}>{leaders.length > 1 ? 'JOINT TOP TABLES' : 'TOP TABLE'}</span>
+              <strong>{leaders.map(team => `Table ${team.id}`).join(' & ') || 'Thanks for playing!'}</strong><span><b>{topScore}</b> points</span>
+              {leaders.length > 1 && <button type="button" className={s.goldButton} onClick={() => openPopup('wheel')}>Spin for a prize winner <Icon name="arrow" /></button>}
+            </div> : <div className={s.revealDetails}><div><span className={s.eyebrow}>THE SECRET WORD</span><strong>{round?.word || '—'}</strong></div>
+              <div className={s.imposterReveal}><span className={s.eyebrow}>{imposters.length === 1 ? 'THE IMPOSTER' : 'THE IMPOSTERS'}</span><strong>{imposters.map(id => `Table ${id}`).join(' · ') || '—'}</strong>
+                <span>{round?.winner === 'imposters' ? '+3 points for each surviving imposter' : 'Caught by the hunters'}</span></div>
+              {round?.firstCorrectTeamId && <p className={s.firstHunter}><Icon name="trophy" />Round winner: <b>Table {round.firstCorrectTeamId}</b><span>First correct vote</span></p>}
+            </div>}
+          </section>
+          <section className={s.scoreSection} aria-labelledby="score-heading"><div className={s.sectionHeading}><div><span className={s.eyebrow}>EVERY ROUND ADDS UP</span><h3 id="score-heading">{isFinished ? 'The final leaderboard' : 'The leaderboard'}</h3></div>
+            {!isFinished && leaders.length > 1 && <button type="button" className={s.controlButton} onClick={() => openPopup('wheel')}><Icon name="trophy" />Prize wheel</button>}
+            {!isFinished && <span className={s.boardHint}>Waiting for the host to start the next round.</span>}
+          </div><Leaderboard teams={standings} leadingIds={leaderIds} awards={!isFinished ? round?.roundScoresAwarded : undefined} /></section>
+          <details className={s.roundHistory}><summary>Look back at the rounds <span>{state.rounds.filter(item => item.isRevealed).length} played</span></summary>
+            <div>{state.rounds.filter(item => item.isRevealed).map(item => <article key={item.number}><span className={s.eyebrow}>ROUND {String(item.number).padStart(2, '0')}</span><h4>{item.word}</h4>
+              <p>{item.imposterTeamIds.map(id => `Table ${id}`).join(' · ')} · {item.winner === 'hunters' ? 'Hunters won' : 'Imposters won'}</p>
+              <small>{item.hint}</small></article>)}</div>
+          </details>
+        </> : null}
 
-                        <span className="text-xs uppercase tracking-widest font-black text-purple-400 bg-purple-400/20 px-3 py-1 rounded-full border border-purple-400/30">
-                            🎡 Tie-Breaker Wheel
-                        </span>
-                        <h3 className="text-2xl font-black text-white mt-2 mb-1">
-                            Spin to Decide the Winner!
-                        </h3>
-                        <p className="text-xs text-slate-400 mb-4">
-                            {wheelTeams.length} tables on the wheel: {wheelTeams.map((t) => `Table ${t.id}`).join(", ")}
-                        </p>
+      <footer className={s.footer}><span>{state.phase === 'setup' ? 'THE BEST BLUFF WINS.' : isFinished ? 'THANKS FOR PLAYING. KEEP THEM GUESSING.' : 'KEEP YOUR CLUES CLOSE. YOUR SUSPICIONS CLOSER.'}</span>
+        <div>{showTimer && <span className={cx(s.timer, state.timerRemaining <= 10 && s.timerUrgent)} aria-label="Round timer">{state.timerFinished ? 'Time’s up' : `${Math.floor(state.timerRemaining / 60)}:${String(state.timerRemaining % 60).padStart(2, '0')}`}</span>}
+          <button type="button" className={s.footerJoin} onClick={() => openPopup('qr')}><Icon name="qr" />{joinAddress(loginUrl) || 'Join the game'}<Icon name="expand" /></button>
+        </div>
+      </footer>
+    </div>
 
-                        {/* Canvas Wheel */}
-                        <div className="relative mx-auto my-2 flex items-center justify-center">
-                            <canvas
-                                ref={canvasRef}
-                                width={360}
-                                height={360}
-                                className="max-w-full drop-shadow-2xl"
-                            />
-                        </div>
-
-                        {/* Winner Announcement Banner */}
-                        {wheelWinner && (
-                            <div className="my-4 p-4 bg-emerald-500/20 border border-emerald-500/40 rounded-2xl animate-in zoom-in-95 duration-200">
-                                <span className="text-2xl">🎉</span>
-                                <h4 className="text-xl font-black text-emerald-400 mt-1">
-                                    Table {wheelWinner.id} Wins!
-                                </h4>
-                                <p className="text-xs text-emerald-200 font-mono mt-0.5">
-                                    {wheelWinner.name} selected as the winner!
-                                </p>
-                            </div>
-                        )}
-
-                        {/* Spin Controls */}
-                        <div className="mt-4 flex gap-3">
-                            <button
-                                type="button"
-                                onClick={startSpin}
-                                disabled={isSpinning}
-                                className="flex-1 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-black text-sm py-3.5 rounded-xl shadow-lg transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                            >
-                                {isSpinning ? "Spinning..." : "🎡 SPIN THE WHEEL!"}
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setShowWheelModal(false)}
-                                disabled={isSpinning}
-                                className="px-4 py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-xl border border-slate-700 transition cursor-pointer disabled:opacity-40"
-                            >
-                                Close
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            )}
-        </main>
-    );
+    {activePopup?.type === 'qr' && <StageDialog title="Scan to join the game" onClose={closePopup} className={s.qrDialog}>
+      <span className={s.eyebrow}>YOUR TABLE IS WAITING</span><h2>Scan. Join. Play.</h2><QrCode url={loginUrl} /><a className={s.dialogAddress} href={loginUrl || undefined} target="_blank" rel="noreferrer">{joinAddress(loginUrl)}</a>
+      <p>Enter your table number and the 4-letter code on your slip.</p>
+      {loginUrl && <a className={s.qrDownload} href={`/api/qr?url=${encodeURIComponent(loginUrl)}&download=1`} download="imposter-game-qr.svg">Download QR for print or Cloud Storage</a>}
+    </StageDialog>}
+    {activePopup?.type === 'clue' && spotlitClue && <StageDialog title={`Table ${spotlitClue.teamNumber} clue`} onClose={closePopup} className={s.spotlightDialog}>
+      <span className={s.eyebrow}>ROUND {state.currentRound} · COLLECTION {selectedCollection}</span><h2>Table {spotlitClue.teamNumber}</h2><p className={s.spotlightClue}>{spotlitClue.answer}</p><span className={s.spotlightFootnote}>WHAT DOES YOUR TABLE THINK?</span>
+    </StageDialog>}
+    {activePopup?.type === 'wheel' && <StageDialog title="Prize wheel" onClose={closePopup} className={s.wheelDialog}><PrizeWheel teams={leaders.length > 1 ? leaders : teams} /></StageDialog>}
+  </main>;
 }

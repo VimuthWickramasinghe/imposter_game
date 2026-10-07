@@ -8,112 +8,84 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
-# IEEE Imposter Game - Project Architecture & Agent Guide
+# IEEE Imposter Game — Architecture and Agent Guide
 
-## 1. Project Overview
-The **IEEE Imposter Game** is a real-time, interactive multiplayer deduction game designed for large-scale physical events (e.g., IEEE tech symposiums, workshops, and orientation days with 50–500+ participants).
+## Purpose and verified scale
 
-- **Game Premise**:
-  - Participants sit in tables/teams (e.g., Table 1 to Table 20+).
-  - Teams check in using their table number and a printed 4-letter access code.
-  - In each round, **Hunters** are shown a secret technical term (e.g., `MICROCONTROLLER`, `OSCILLOSCOPE`).
-  - One or more secret **Imposters** receive only a subtle hint (e.g., *"It controls small things intelligently"*).
-  - During discussion, each table submits 1 to 3-word clues across 3 clue collection phases.
-  - Hunters try to prove they know the word without revealing it to the imposter. The imposter tries to blend in.
-  - After clue collections, tables vote to catch the imposter. Scores are calculated, leaderboards update, and winners are crowned.
+This is a multiplayer deduction game for a physical event. Participants sit at tables, use a printed table number and four-letter code to check in, share up to three-word clues across three collections, then cast one vote per table. Hunters see the secret word; imposters see a hint.
 
----
+The supported setup is two to sixteen tables and one to ten rounds. The reliability suite exercises ninety participants across sixteen tables and two production app instances. The admission guard permits up to two hundred registered devices. Do not claim larger production capacity without testing it on the deployed environment.
 
-## 2. Tech Stack & Infrastructure
-- **Framework**: Next.js 16 (App Router, Turbopack, React 19).
-- **Styling**: Tailwind CSS v4, Lucide Icons, Canvas-Confetti.
-- **State & Realtime Sync**:
-  - React Context + Custom Reducer Hook (`gameContext`, `gameStore`).
-  - **Cross-device real-time sync**: Supabase Realtime Broadcast (`imposter_game_realtime_sync`).
-  - **Cross-tab sync on host**: Native `BroadcastChannel` API + `localStorage` fallback.
-- **Persistent Database**: Supabase PostgreSQL:
-  - `game_teams`: Stores team numbers, persistent 4-letter codes, team names, pairings.
-  - `team_submissions`: Stores clue submissions per round, collection, and timestamp.
-- **Cloud Hosting & Deployment**:
-  - **Google Cloud Run**: Autoscaling container (2 vCPU, 2 GiB RAM, 2 min warm instances, concurrency 100).
-  - **Google Cloud Secret Manager**: Secure storage for `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `LOGIN_URL`.
-  - **Dockerfile**: Multi-stage lightweight Node Alpine build (standalone output).
+## Stack and ownership of state
 
----
+- Next.js 16 App Router, React 19, TypeScript, Tailwind CSS and CSS modules.
+- Node.js 22 or newer is required by the Supabase SDK; Docker uses Node 22.
+- Supabase PostgreSQL is the shared production database. Google Cloud Run hosts the app; Secret Manager provides server configuration.
+- `src/lib/game-engine.ts` validates actions, assigns roles and calculates scores. The server owns all authoritative game transitions.
+- `src/lib/game-repository.server.ts` batches commands, checks database versions, and persists command receipts. Different instances replay conflicts against the latest state instead of overwriting it.
+- `src/lib/game-client.ts` polls versioned snapshots, ignores older replies, retries writes with the same request ID, preserves the last view during outages, and refreshes on online/focus/visibility events.
+- `src/store/gameStore.tsx` adapts the client to React context. Its actions send commands; it does not broadcast entire mutable game snapshots.
+- Countdown display is derived from a shared deadline and server clock offset. Never add per-device countdown writes.
 
-## 3. Key Pages & Routes
+## Database
 
-| Route | Purpose | Audience |
-| :--- | :--- | :--- |
-| `/` | **Landing Page / Mobile Check-In**: Table number + 4-letter code entry, device memory rejoin button, how-to-play guide. | Participants |
-| `/participants` | **Player Screen**: Role reveal (Secret Word vs. Hint), clue input form with real-time validation, warning modal, voting interface, results. | Mobile players at tables |
-| `/display` | **Projector Display**: Fullscreen live view for hall projector. Shows check-in counts, round timeline, collection clues matrix, voting breakdown, tied-winner spin wheel. | Entire Hall / Audience |
-| `/admin` | **Host Control Center**: Tabbed control panel for event organizers. | Game Admins / MCs |
-| `/api/config` | Serves public environment configuration safely at runtime. | App initialization |
+`game_runtime` stores the canonical live state and version. `game_runtime_commands` records request IDs, actor keys and fingerprints so a retry cannot duplicate a join, advance, reset or score award. The checked-in transactional functions are limited to `service_role`.
 
----
+Existing `game_teams` and `round_plans` are imported once when no live state exists. Legacy tables are retained, but browser access is removed by the reliability migration. Current setup, participants, clues, votes, rounds, scores and deadlines are stored in the authoritative runtime record.
 
-## 4. Admin Control Center Tabs (`/admin`)
+Apply `supabase/migrations/202610070001_reliable_game_state.sql` to an existing project or `supabase_schema.sql` to a new project. The SQL embedded in the host schema modal must remain identical to the full schema; a regression test checks it.
 
-1. **Tab 1: Team Setup (`TeamSetupTab`)**:
-   - Configure total tables (e.g., 4 to 20+).
-   - Generate, view, edit, or regenerate random 4-letter access codes (`generate4LetterCode()`).
-   - Sync codes to/from Supabase database (`saveTeamsToDatabase()`, `loadTeamsFromDatabase()`).
-   - Generate printable slip sheets with QR codes and table numbers.
-2. **Tab 2: Round Planner (`RoundPlannerTab`)**:
-   - Configure total rounds (1 to 10).
-   - Set secret word, hint, and number of imposters per round.
-3. **Tab 3: Game Startup & Player Lobby (`GameStartupTab`)**:
-   - Real-time monitor of checked-in players per table.
-   - Device recognition ensures multi-device check-ins are deduplicated.
-   - **Start Game (Round 1)**: Automatically eliminates tables that did not have any checked-in players. Locks Tabs 1–3 and starts Round 1.
-4. **Tab 4: Live Status & Controls (`LiveStatusTab`)**:
-   - Active round timer (Start, Pause, Reset, Bell sound triggers).
-   - Collection phase advancement (Collection 1 → 2 → 3).
-   - Open voting phase when clues are submitted.
-   - Reveal Round Results (caught vs. survived, points breakdown, top teams).
-   - Advance to Next Round or Final Winner Reveal (with spin wheel for ties).
-   - Reset Game progress (preserves team codes and planner configuration).
+A single local development server can persist in `.imposter-data/runtime.json`. File mode is unsuitable for multiple instances and is rejected on Cloud Run. Local game state and test artifacts are ignored by Git.
 
----
+## Pages and APIs
 
-## 5. Scoring & Rules Engine
-- **Imposter Survives** (Not identified by majority): Imposter gets **+3 points**.
-- **Imposter Caught**:
-  - Each Hunter team that correctly voted for an imposter gets **+1 point**.
-  - **Fastest Hunter Bonus**: The first hunter team to cast the correct vote gets **+1 extra bonus point** (+2 points total).
-- **Tie Resolution**: If multiple teams tie for 1st place in the final reveal, the Projector Display renders an interactive Canvas Spin Wheel to randomly pick the champion.
+| Route | Purpose |
+| --- | --- |
+| `/` | Mobile check-in, validated session resume and active-table recovery |
+| `/participants` | Private role, clue form, one table vote and results |
+| `/display` | Public projector: attendance, QR, clues, secret vote progress, reveal, leaderboard and prize wheel |
+| `/admin` | Host sign-in, table setup, round planning, check-in, timers and game controls |
+| `/api/game` | Versioned role-specific snapshots and validated durable actions |
+| `/api/session` | Server credential check and signed HttpOnly host cookie |
+| `/api/config` | Runtime public login URL and storage mode |
+| `/api/qr` | Locally generated QR SVG, with optional download for print or Cloud Storage |
 
----
+Host setup stays locked until reset. At least two tables must check in. Tables that were not admitted cannot appear during a running game. The reset preserves table codes and plans, clears progress, and creates a new game ID so old actions and cookies cannot enter the next game automatically.
 
-## 6. Realtime Architecture & Conflict Prevention
-In [`src/store/gameStore.tsx`](file:///c:/projects/IEEE/imposter_game/src/store/gameStore.tsx):
-- **Monotonic State Versioning**: Every state update increments `stateVersion` and stamps `updatedAt`.
-- **Broadcast Conflict Guard**: Incoming `STATE_UPDATE` broadcasts from other devices/tabs are ignored if:
-  - The incoming state is older than the current local `stateVersion`.
-  - The incoming state is unstarted (`!isGameRunning && currentRound === 0`) while the host has an active game in progress.
-- **Device Memory**: Each player device receives a persistent `imposter_device_id`. If a user navigates back to `/`, a prominent **"⚡ Rejoin Table X (Saved Device)"** button allows 1-click re-entry without re-entering the code or creating duplicate participant counts.
+## Confirmed voting and scoring rules
 
----
+- Every active table gets one vote. A table cannot vote for itself or an inactive table.
+- The first hunter table whose accepted vote identifies an imposter wins that round. Several correct hunters do not become joint round winners. This is a first-correct rule, not a majority threshold.
+- Correct hunter tables receive one point. The first correct hunter receives one extra point, two total.
+- If no hunter correctly votes for an imposter, the imposters survive, win the round and each receive three points.
+- An imposter voting for another imposter does not qualify as a correct hunter.
+- Vote ordering and score awards are persisted. Repeated votes and retries cannot rewrite the first-correct winner or award scores twice.
+- Scores carry across rounds. The final leaderboard uses total points. A tied top score can use the display's uniform prize wheel to pick a prize recipient; the wheel does not alter game scores.
 
-## 7. Deployment & Operations Guide
+## Privacy and security invariants
 
-### Environment Variables (`.env`)
-```env
-NEXT_PUBLIC_SUPABASE_URL=https://<your-project>.supabase.co
-NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=<your-anon-key>
-LOGIN_URL=https://<your-app-domain>/admin
-PORT=8080
-```
+Check host credentials on the server, and authorize every host action. Passwords never belong in game state or browser storage. Participant actions must match the signed player identity and current game, round, collection and phase.
 
-### One-Click GCP Cloud Run Deployment
-Run from PowerShell at project root:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy-gcp.ps1 -ProjectId imposter-510904 -SkipPrompts
-```
-The script automatically:
-1. Enables Cloud Run, Artifact Registry, Cloud Build, and Secret Manager.
-2. Synchronizes secrets to Secret Manager.
-3. Builds the production container using the multi-stage Dockerfile.
-4. Deploys to Cloud Run with 2 vCPU, 2 GiB RAM, Min 2 Warm instances, and Concurrency 100.
+Public and player snapshots must hide other roles, table codes and future words. Before reveal, display only whether other tables have voted, not their targets. Players may see their own submitted vote. The projector always receives the public view, even in a browser with a host cookie.
 
+Use the same `SESSION_SECRET` on all instances. Never place `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_PASSWORD`, or `SESSION_SECRET` behind a `NEXT_PUBLIC_` variable. Do not restore the old full-state realtime broadcast or plaintext legacy cache.
+
+## Cloud Run configuration
+
+Required server variables: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_PASSWORD`, `SESSION_SECRET`. `ADMIN_USERNAME` defaults to `admin`. `LOGIN_URL` optionally specifies the public player landing URL; otherwise runtime config uses the public host. It must point to the player portal, not `/admin`.
+
+Both deployment scripts use two vCPU, two GiB memory, one warm instance, a maximum of five instances, request concurrency one hundred, and a sixty-second timeout. Shared database state and cookies support instance changes without session affinity.
+
+The QR is generated by the application and follows the configured domain. The enlarged QR view offers an SVG download for an optional Cloud Storage bucket copy. Supabase remains the game database.
+
+Upgrade between games: old browser-only live rounds cannot be imported automatically. All old tabs must reload and participants rejoin once. See `GCP_DEPLOY_GUIDE.md` and `.env.example` for the coordinated database and configuration rollout.
+
+## Verification
+
+Run `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run test:load`, and `npm run test:e2e`. Browser tests require `npx playwright install chromium`.
+
+The load harness starts separate production servers against the real checked-in SQL running in a local PostgreSQL-compatible fixture. It simulates database latency, ninety joins, repeated logins, dropped commit replies, concurrent clues and votes, outages, server restart, and a complete three-round game. It never uses the production Supabase project.
+
+Browser checks cover mobile recovery, failed clue saves, session reloads, PDF downloads, host timers, a 1920×1080 ninety-player display, custom-domain QR decoding and export, every display phase, clue spotlighting and the prize wheel. Tests verify role/scoring invariants for every supported table count.
+
+No local result guarantees event Wi-Fi or cloud behavior. The deployed service still needs a rehearsal. Production dependency audit is clean; the known development-only braces/ESLint glob advisory is documented in `REVIEW.md`.

@@ -1,15 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useGame } from "@/store/gameContext";
-import { loadTeamsFromDatabase } from "@/lib/supabase";
 import type { TeamSubmission } from "@/store/gameStore";
-
-type TeamEntry = {
-    teamNumber: number;
-    teamCode: string;
-};
 
 export type ClueWarningType = 'duplicate' | 'secret_word' | 'hint_word';
 
@@ -204,58 +198,19 @@ function checkClueWarnings({
     return warnings;
 }
 
-function getStoredTeam(): TeamEntry | null {
-    if (typeof window === "undefined") return null;
-    try {
-        const storedEntry = sessionStorage.getItem("imposter-team") || localStorage.getItem("imposter-team");
-        if (storedEntry) {
-            const entry: unknown = JSON.parse(storedEntry);
-            if (
-                typeof entry === "object" &&
-                entry !== null &&
-                "teamNumber" in entry &&
-                typeof entry.teamNumber === "number" &&
-                Number.isInteger(entry.teamNumber) &&
-                "teamCode" in entry &&
-                typeof entry.teamCode === "string" &&
-                /^[A-Z]{4}$/.test(entry.teamCode)
-            ) {
-                return { teamNumber: entry.teamNumber, teamCode: entry.teamCode };
-            }
-        }
-    } catch {
-        // ignore storage error
-    }
-    return null;
+export default function ParticipantsPage() {
+    const { state } = useGame();
+    return <ParticipantGame key={`${state.gameId}:${state.currentRound}:${state.currentCollection}:${state.phase}`} />;
 }
 
-export default function ParticipantsPage() {
-    const { state, castVote, submitAnswer, setGeneratedTeams } = useGame();
-    const [team, setTeam] = useState<TeamEntry | null>(getStoredTeam);
+function ParticipantGame() {
+    const { state, castVote, submitAnswer, session: team, isReady, connection } = useGame();
+    const [isSaving, setIsSaving] = useState(false);
     const [submittedWord, setSubmittedWord] = useState("");
     const [clueError, setClueError] = useState<string | null>(null);
     const [selectedVote, setSelectedVote] = useState<number | null>(null);
     const [showWarningModal, setShowWarningModal] = useState(false);
     const [pendingWarnings, setPendingWarnings] = useState<ClueWarning[]>([]);
-
-    // Sync stored team from storage on mount
-    useEffect(() => {
-        const stored = getStoredTeam();
-        if (stored) {
-            setTeam(stored);
-        }
-    }, []);
-
-    // If local state only has dummy teams, load real teams from Supabase (only before game starts)
-    useEffect(() => {
-        if (!state.isGameRunning && state.currentRound === 0 && state.generatedTeams.length <= 4) {
-            loadTeamsFromDatabase().then((res) => {
-                if (res.success && res.data.length > 0) {
-                    setGeneratedTeams(res.data);
-                }
-            });
-        }
-    }, [state.isGameRunning, state.currentRound, state.generatedTeams.length, setGeneratedTeams]);
 
     const isGameStarted = state.isGameRunning || state.phase !== 'setup' || state.currentRound > 0;
     const myTeam = team ? state.teams.find((t) => t.id === team.teamNumber) : null;
@@ -283,9 +238,12 @@ export default function ParticipantsPage() {
         (s) => s.collectionNumber === state.currentCollection
     );
 
-    const handleVoteSubmit = () => {
-        if (!selectedVote || !team) return;
-        castVote(team.teamNumber, selectedVote);
+    const handleVoteSubmit = async () => {
+        if (!selectedVote || !team || isSaving) return;
+        setIsSaving(true);
+        try { await castVote(team.teamNumber, selectedVote); setClueError(null); }
+        catch (error) { setClueError(error instanceof Error ? error.message : "Vote was not saved. Please retry."); }
+        finally { setIsSaving(false); }
     };
 
     const wordTokens = submittedWord.trim() ? submittedWord.trim().split(/\s+/).filter(Boolean) : [];
@@ -305,19 +263,24 @@ export default function ParticipantsPage() {
               })
             : [];
 
-    const executeSubmitClue = () => {
-        if (!team) return;
+    const executeSubmitClue = async () => {
+        if (!team || isSaving) return;
         const tokens = submittedWord.trim().split(/\s+/).filter(Boolean);
-        submitAnswer(team.teamNumber, tokens.join(" ").toUpperCase(), state.currentCollection);
-        setSubmittedWord("");
-        setShowWarningModal(false);
-        setPendingWarnings([]);
-        setClueError(null);
+        setIsSaving(true);
+        try {
+            await submitAnswer(team.teamNumber, tokens.join(" ").toUpperCase(), state.currentCollection);
+            setSubmittedWord("");
+            setShowWarningModal(false);
+            setPendingWarnings([]);
+            setClueError(null);
+        } catch (error) {
+            setClueError(error instanceof Error ? error.message : "Clue was not saved. Please retry.");
+        } finally { setIsSaving(false); }
     };
 
     const handleWordSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        if (!team) return;
+        if (!team || isSaving) return;
 
         const tokens = submittedWord.trim().split(/\s+/).filter(Boolean);
         if (tokens.length === 0) {
@@ -348,7 +311,7 @@ export default function ParticipantsPage() {
             return;
         }
 
-        executeSubmitClue();
+        void executeSubmitClue();
     };
 
     return (
@@ -365,15 +328,17 @@ export default function ParticipantsPage() {
                 .card-box{background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0}
             `}</style>
 
-            {!team || (!myTeam && isGameStarted) ? (
+            {!isReady ? (
+                <section className="participant-panel"><h1>Connecting to the game…</h1><p>Please wait while we restore your table.</p></section>
+            ) : !team || (!myTeam && isGameStarted) ? (
                 <section className="participant-panel" aria-labelledby="participant-title">
                     <div className="participant-mark" style={{ background: '#ef4444', color: '#fff' }}>🔒</div>
                     <p className="participant-label text-red-600">Access Restricted</p>
-                    <h1 id="participant-title">Game in Progress</h1>
+                    <h1 id="participant-title">Join your table</h1>
                     <p className="participant-copy">
                         {team
                             ? `Table ${team.teamNumber} was not checked in before the game started. Late entry is not permitted.`
-                            : "The game has already started. New participants cannot join after start."}
+                            : "Enter your table number and code on the game page to join or restore your session."}
                     </p>
                     <Link className="participant-link" href="/">Back to the game page</Link>
                 </section>
@@ -486,10 +451,10 @@ export default function ParticipantsPage() {
                             />
                             <button
                                 type="submit"
-                                disabled={wordCount > 3 || wordCount === 0}
+                                disabled={isSaving || connection !== "connected" || wordCount > 3 || wordCount === 0}
                                 className="bg-gray-900 text-white px-3 py-2 text-xs font-bold rounded-lg hover:bg-gray-800 disabled:bg-gray-300 disabled:cursor-not-allowed transition cursor-pointer"
                             >
-                                {activeCollectionSubmission ? 'Update' : 'Submit'}
+                                {isSaving ? 'Saving…' : activeCollectionSubmission ? 'Update' : 'Submit'}
                             </button>
                         </div>
 
@@ -577,6 +542,7 @@ export default function ParticipantsPage() {
                     <h1 className="text-2xl font-bold my-2">Who is the Imposter?</h1>
                     <p className="participant-copy mb-4">Cast your table&apos;s vote for the suspicious team.</p>
 
+                    {clueError && <p role="alert" className="text-red-600 text-sm">{clueError}</p>}
                     {hasVoted ? (
                         <div className="p-4 bg-green-50 border border-green-200 rounded-xl text-green-800 font-bold text-sm">
                             ✓ Vote registered for Table {myTeam?.votedFor}! Waiting for reveal...
@@ -589,6 +555,7 @@ export default function ParticipantsPage() {
                                         key={t.id}
                                         type="button"
                                         onClick={() => setSelectedVote(t.id)}
+                                        disabled={t.id === team.teamNumber || isSaving}
                                         className={`py-3 px-2 rounded-xl border text-sm font-bold transition cursor-pointer ${
                                             selectedVote === t.id
                                                 ? 'bg-red-600 text-white border-red-700 shadow-sm'
@@ -604,7 +571,7 @@ export default function ParticipantsPage() {
                             <button
                                 type="button"
                                 onClick={handleVoteSubmit}
-                                disabled={!selectedVote}
+                                disabled={!selectedVote || isSaving || connection !== "connected"}
                                 className="w-full mt-2 bg-red-600 hover:bg-red-700 text-white font-bold py-3 rounded-xl disabled:bg-gray-200 disabled:text-gray-400 transition"
                             >
                                 Confirm Vote →
@@ -635,7 +602,7 @@ export default function ParticipantsPage() {
                     <h1 className="text-3xl font-black my-2">🏆 Final Score</h1>
                     <div className="card-box">
                         <p className="text-lg font-bold text-gray-900">Your Table: {team.teamNumber}</p>
-                        <p className="text-3xl font-black text-amber-500 my-1">{myTeam?.score ?? 0} pts</p>
+                        {state.access.participantCanSeeScores && <p className="text-3xl font-black text-amber-500 my-1">{myTeam?.score ?? 0} pts</p>}
                     </div>
                     <Link className="participant-link" href="/">Back to Home</Link>
                 </section>
@@ -690,9 +657,11 @@ export default function ParticipantsPage() {
                             Are you sure you want to proceed with this clue, or would you like to edit it?
                         </p>
 
+                        {clueError && <p role="alert" className="text-red-600 text-sm mb-3">{clueError}</p>}
                         <div className="flex gap-2">
                             <button
                                 type="button"
+                                disabled={isSaving}
                                 onClick={() => setShowWarningModal(false)}
                                 className="flex-1 py-2.5 px-3 bg-gray-100 hover:bg-gray-200 active:bg-gray-300 text-gray-800 rounded-xl text-xs font-bold transition cursor-pointer"
                             >
@@ -700,10 +669,10 @@ export default function ParticipantsPage() {
                             </button>
                             <button
                                 type="button"
-                                onClick={executeSubmitClue}
+                                onClick={() => void executeSubmitClue()} disabled={isSaving || connection !== "connected"}
                                 className="flex-1 py-2.5 px-3 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
                             >
-                                Submit Anyway →
+                                {isSaving ? "Saving…" : "Submit Anyway →"}
                             </button>
                         </div>
                     </div>
