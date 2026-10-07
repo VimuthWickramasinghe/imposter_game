@@ -39,3 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Local game state and verification output
+/.imposter-data/
+/test-results/
+/playwright-report/
+!/.env.example

@@ -37,49 +37,124 @@ CREATE TABLE IF NOT EXISTS team_submissions (
   submitted_at TIMESTAMPTZ DEFAULT now()
 );
 
--- 4. Enable Row Level Security (RLS)
-ALTER TABLE game_teams ENABLE ROW LEVEL SECURITY;
-ALTER TABLE round_plans ENABLE ROW LEVEL SECURITY;
-ALTER TABLE team_submissions ENABLE ROW LEVEL SECURITY;
+-- Legacy tables are retained for importing existing team and round setup.
 
--- 5. Public Access Policies (Allow reading and writing via publishable/anon key)
--- Policies for game_teams
-DROP POLICY IF EXISTS "Allow public read game_teams" ON game_teams;
-CREATE POLICY "Allow public read game_teams"
-  ON game_teams FOR SELECT
-  TO anon, authenticated
-  USING (true);
+-- Run once in the Supabase SQL editor before deploying the updated application.
+-- Only the server's service_role key can access the live state and command log.
+CREATE TABLE IF NOT EXISTS public.game_runtime (
+  id text PRIMARY KEY CHECK (id = 'main'),
+  version bigint NOT NULL DEFAULT 0,
+  state jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO public.game_runtime (id) VALUES ('main') ON CONFLICT DO NOTHING;
 
-DROP POLICY IF EXISTS "Allow public insert/update game_teams" ON game_teams;
-CREATE POLICY "Allow public insert/update game_teams"
-  ON game_teams FOR ALL
-  TO anon, authenticated
-  USING (true)
-  WITH CHECK (true);
+CREATE TABLE IF NOT EXISTS public.game_runtime_commands (
+  request_id uuid NOT NULL,
+  actor_key text NOT NULL,
+  fingerprint text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (request_id, actor_key)
+);
+ALTER TABLE public.game_runtime ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.game_runtime_commands ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.game_runtime, public.game_runtime_commands FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.game_runtime, public.game_runtime_commands TO service_role;
 
--- Policies for round_plans
-DROP POLICY IF EXISTS "Allow public read round_plans" ON round_plans;
-CREATE POLICY "Allow public read round_plans"
-  ON round_plans FOR SELECT
-  TO anon, authenticated
-  USING (true);
+CREATE OR REPLACE FUNCTION public.imposter_commit_game_state(
+  p_expected_version bigint,
+  p_next_state jsonb,
+  p_request_id uuid,
+  p_actor_key text,
+  p_fingerprint text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  current_row public.game_runtime%ROWTYPE;
+  previous_fingerprint text;
+BEGIN
+  SELECT * INTO current_row FROM public.game_runtime WHERE id = 'main' FOR UPDATE;
+  SELECT fingerprint INTO previous_fingerprint FROM public.game_runtime_commands
+    WHERE request_id = p_request_id AND actor_key = p_actor_key;
+  IF FOUND THEN
+    IF previous_fingerprint <> p_fingerprint THEN
+      RAISE EXCEPTION 'Request ID reused for a different command';
+    END IF;
+    RETURN jsonb_build_object('version', current_row.version, 'state', current_row.state,
+      'applied', true, 'duplicate', true);
+  END IF;
+  IF p_next_state IS NULL OR current_row.version <> p_expected_version THEN
+    RETURN jsonb_build_object('version', current_row.version, 'state', current_row.state,
+      'applied', false, 'duplicate', false);
+  END IF;
+  UPDATE public.game_runtime SET state = p_next_state, version = version + 1, updated_at = now()
+    WHERE id = 'main' RETURNING * INTO current_row;
+  INSERT INTO public.game_runtime_commands (request_id, actor_key, fingerprint)
+    VALUES (p_request_id, p_actor_key, p_fingerprint);
+  RETURN jsonb_build_object('version', current_row.version, 'state', current_row.state,
+    'applied', true, 'duplicate', false);
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION public.imposter_commit_game_state(bigint,jsonb,uuid,text,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.imposter_commit_game_state(bigint,jsonb,uuid,text,text) TO service_role;
 
-DROP POLICY IF EXISTS "Allow public insert/update round_plans" ON round_plans;
-CREATE POLICY "Allow public insert/update round_plans"
-  ON round_plans FOR ALL
-  TO anon, authenticated
-  USING (true)
-  WITH CHECK (true);
+-- Coalesce bursts (such as 90 phones joining together) into a single durable
+-- write, rather than queueing several network round trips per phone.
+CREATE OR REPLACE FUNCTION public.imposter_inspect_game_commands(p_commands jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  current_row public.game_runtime%ROWTYPE;
+  receipts jsonb;
+BEGIN
+  SELECT * INTO current_row FROM public.game_runtime WHERE id = 'main' FOR SHARE;
+  SELECT coalesce(jsonb_object_agg(c.actor_key || ':' || c.request_id::text, c.fingerprint), '{}'::jsonb)
+  INTO receipts FROM public.game_runtime_commands c
+  JOIN jsonb_array_elements(p_commands) r
+    ON c.request_id = (r->>'requestId')::uuid AND c.actor_key = r->>'actorKey';
+  RETURN jsonb_build_object('version', current_row.version, 'state', current_row.state, 'receipts', receipts);
+END;
+$$;
 
--- Policies for team_submissions
-DROP POLICY IF EXISTS "Allow public access team_submissions" ON team_submissions;
-CREATE POLICY "Allow public access team_submissions"
-  ON team_submissions FOR ALL
-  TO anon, authenticated
-  USING (true)
-  WITH CHECK (true);
+CREATE OR REPLACE FUNCTION public.imposter_commit_game_batch(p_expected_version bigint, p_next_state jsonb, p_commands jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  current_row public.game_runtime%ROWTYPE;
+  command jsonb;
+  existing_fingerprint text;
+BEGIN
+  SELECT * INTO current_row FROM public.game_runtime WHERE id = 'main' FOR UPDATE;
+  IF current_row.version <> p_expected_version THEN
+    RETURN jsonb_build_object('version', current_row.version, 'state', current_row.state, 'applied', false, 'duplicate', false);
+  END IF;
+  FOR command IN SELECT * FROM jsonb_array_elements(p_commands) LOOP
+    SELECT fingerprint INTO existing_fingerprint FROM public.game_runtime_commands
+      WHERE request_id = (command->>'requestId')::uuid AND actor_key = command->>'actorKey';
+    IF FOUND THEN
+      IF existing_fingerprint <> command->>'fingerprint' THEN RAISE EXCEPTION 'Request ID reused for a different command'; END IF;
+      RETURN jsonb_build_object('version', current_row.version, 'state', current_row.state, 'applied', false, 'duplicate', true);
+    END IF;
+  END LOOP;
+  UPDATE public.game_runtime SET state = p_next_state, version = version + jsonb_array_length(p_commands), updated_at = now()
+    WHERE id = 'main' RETURNING * INTO current_row;
+  INSERT INTO public.game_runtime_commands (request_id, actor_key, fingerprint)
+    SELECT (c->>'requestId')::uuid, c->>'actorKey', c->>'fingerprint' FROM jsonb_array_elements(p_commands) c;
+  RETURN jsonb_build_object('version', current_row.version, 'state', current_row.state, 'applied', true, 'duplicate', false);
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION public.imposter_inspect_game_commands(jsonb) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.imposter_commit_game_batch(bigint,jsonb,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.imposter_inspect_game_commands(jsonb) TO service_role;
+GRANT EXECUTE ON FUNCTION public.imposter_commit_game_batch(bigint,jsonb,jsonb) TO service_role;
 
--- ==============================================================================
--- End of Schema
--- ==============================================================================
-
+-- Legacy setup tables are imported once by the server. They no longer need
+-- public writes or expose table codes / future secret words to browsers.
+DO $$
+DECLARE table_name text;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY['game_teams', 'teams', 'round_plans', 'team_submissions'] LOOP
+    IF to_regclass('public.' || table_name) IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC, anon, authenticated', table_name);
+      EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO service_role', table_name);
+    END IF;
+  END LOOP;
+END;
+$$;

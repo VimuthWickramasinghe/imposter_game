@@ -9,6 +9,9 @@ export function downloadTeamSlipsPdf(
   teams: GeneratedTeam[],
   loginUrlOverride?: string
 ) {
+  if (!teams.length || teams.some(team => !/^[A-Z]{4}$/.test(team.teamCode))) {
+    throw new Error('Every table needs a complete 4-letter code before printing slips.');
+  }
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',

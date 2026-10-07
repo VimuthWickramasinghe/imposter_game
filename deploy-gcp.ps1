@@ -16,13 +16,15 @@ Write-Host "==========================================================" -Foregro
 
 # Parse local .env if available
 $envMap = @{}
-if (Test-Path ".env") {
-    Get-Content ".env" | ForEach-Object {
+foreach ($envFile in @(".env", ".env.local")) {
+    if (Test-Path $envFile) {
+    Get-Content $envFile | ForEach-Object {
         $line = $_.Trim()
         if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
             $parts = $line.Split("=", 2)
-            $envMap[$parts[0].Trim()] = $parts[1].Trim()
+            $envMap[$parts[0].Trim()] = $parts[1].Trim().Trim('"').Trim("'")
         }
+    }
     }
 }
 
@@ -70,12 +72,18 @@ function Set-GcpSecret {
         Write-Host "  Creating secret '$SecretName' ($Description)..." -ForegroundColor Cyan
         $val = $DefaultValue
         if ([string]::IsNullOrWhiteSpace($val) -and -not $SkipPrompts) {
-            $val = Read-Host "  Enter value for $SecretName (Default: '$DefaultValue')"
+            $secureValue = Read-Host "  Enter value for $SecretName" -AsSecureString
+            $val = [System.Net.NetworkCredential]::new("", $secureValue).Password
         }
         if ([string]::IsNullOrWhiteSpace($val)) {
-            $val = if (-not [string]::IsNullOrWhiteSpace($DefaultValue)) { $DefaultValue } else { "placeholder" }
+            throw "A value is required for $SecretName. No placeholder secret was created."
         }
-        $val | gcloud secrets create $SecretName --data-file=- --replication-policy="automatic" --project=$ProjectId
+        $secretFile = [System.IO.Path]::GetTempFileName()
+        try {
+            [System.IO.File]::WriteAllText($secretFile, $val, [System.Text.UTF8Encoding]::new($false))
+            gcloud secrets create $SecretName --data-file=$secretFile --replication-policy="automatic" --project=$ProjectId
+            if ($LASTEXITCODE -ne 0) { throw "Could not create secret $SecretName" }
+        } finally { Remove-Item $secretFile -Force -ErrorAction SilentlyContinue }
         Write-Host "  [OK] Created secret '$SecretName'." -ForegroundColor Green
     }
 }
@@ -87,13 +95,11 @@ Write-Host "These values will be stored securely and mounted directly into the C
 $defaultLoginUrl = if ($envMap.ContainsKey("LOGIN_URL")) { $envMap["LOGIN_URL"] } else { "https://imposter.keyblocks.org" }
 Set-GcpSecret -SecretName "LOGIN_URL" -Description "Game Portal URL printed on slips" -DefaultValue $defaultLoginUrl
 
-# Secret 2: NEXT_PUBLIC_SUPABASE_URL
-$defaultSbUrl = if ($envMap.ContainsKey("NEXT_PUBLIC_SUPABASE_URL")) { $envMap["NEXT_PUBLIC_SUPABASE_URL"] } else { "https://sxujlnjzlkthjfeojjav.supabase.co" }
-Set-GcpSecret -SecretName "NEXT_PUBLIC_SUPABASE_URL" -Description "Supabase project URL" -DefaultValue $defaultSbUrl
-
-# Secret 3: NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-$defaultSbKey = if ($envMap.ContainsKey("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY")) { $envMap["NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"] } else { "sb_publishable_47Y2OmG8krmos8SKxL7bqA_yawpNtfJ" }
-Set-GcpSecret -SecretName "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY" -Description "Supabase publishable key" -DefaultValue $defaultSbKey
+# Server-only credentials shared by every Cloud Run instance.
+foreach ($name in @("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "ADMIN_PASSWORD", "SESSION_SECRET")) {
+    $defaultValue = if ($envMap.ContainsKey($name)) { $envMap[$name] } else { "" }
+    Set-GcpSecret -SecretName $name -Description "Server configuration: $name" -DefaultValue $defaultValue
+}
 
 # 5. Grant Permissions to Cloud Run / Build Service Account
 Write-Host "`n[STEP 3/5] Granting service account permissions to read secrets, storage, and build artifacts..." -ForegroundColor Yellow
@@ -114,9 +120,11 @@ foreach ($r in $rolesToGrant) {
         --condition=None 2>$null | Out-Null
 }
 
-# 6. Deploy Container to Cloud Run (Configured for 200+ Concurrent Participants)
+Write-Host "Apply supabase/migrations/202610070001_reliable_game_state.sql in Supabase before deploying." -ForegroundColor Yellow
+
+# 6. Deploy Container to Cloud Run
 Write-Host "`n[STEP 4/5] Building and Deploying to Google Cloud Run..." -ForegroundColor Yellow
-Write-Host "  Configuration: 2 vCPU, 2 GiB RAM, Min 2 Warm Instances (Zero Cold Starts), Concurrency 100 (handles 200-1000 users effortlessly)" -ForegroundColor Gray
+Write-Host "  Configuration: 2 vCPU, 2 GiB RAM, 1 Warm Instance, Request Concurrency 100, Shared Supabase State" -ForegroundColor Gray
 
 gcloud run deploy $ServiceName `
     --source . `
@@ -126,11 +134,10 @@ gcloud run deploy $ServiceName `
     --cpu=2 `
     --memory=2Gi `
     --concurrency=100 `
-    --min-instances=2 `
-    --max-instances=10 `
-    --timeout=300s `
-    --session-affinity `
-    --set-secrets="LOGIN_URL=LOGIN_URL:latest,NEXT_PUBLIC_LOGIN_URL=LOGIN_URL:latest,NEXT_PUBLIC_SUPABASE_URL=NEXT_PUBLIC_SUPABASE_URL:latest,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:latest" `
+    --min-instances=1 `
+    --max-instances=5 `
+    --timeout=60s `
+    --set-secrets="LOGIN_URL=LOGIN_URL:latest,SUPABASE_URL=SUPABASE_URL:latest,SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SERVICE_ROLE_KEY:latest,ADMIN_PASSWORD=ADMIN_PASSWORD:latest,SESSION_SECRET=SESSION_SECRET:latest" `
     --project=$ProjectId `
     --quiet
 
@@ -153,7 +160,11 @@ $currentLoginSecret = (gcloud secrets versions access latest --secret="LOGIN_URL
 if ($currentLoginSecret -eq "placeholder" -or [string]::IsNullOrWhiteSpace($currentLoginSecret) -or $currentLoginSecret -eq "https://your-game-domain.com") {
     $updateSlipUrl = Read-Host "`nWould you like to set '$serviceUrl' as the LOGIN_URL for printed slips in Secret Manager? (Y/n)"
     if ($updateSlipUrl -ne 'n' -and $updateSlipUrl -ne 'N') {
-        $serviceUrl | gcloud secrets versions add LOGIN_URL --data-file=- --project=$ProjectId
+        $urlFile = [System.IO.Path]::GetTempFileName()
+        try {
+            [System.IO.File]::WriteAllText($urlFile, $serviceUrl, [System.Text.UTF8Encoding]::new($false))
+            gcloud secrets versions add LOGIN_URL --data-file=$urlFile --project=$ProjectId
+        } finally { Remove-Item $urlFile -Force -ErrorAction SilentlyContinue }
         Write-Host "  [OK] Updated LOGIN_URL secret to: $serviceUrl" -ForegroundColor Green
         Write-Host "  (Cloud Run will automatically print this URL on all generated team slips)" -ForegroundColor Cyan
     }

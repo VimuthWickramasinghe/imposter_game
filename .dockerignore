@@ -14,3 +14,9 @@ GCP_DEPLOY_GUIDE.md
 deploy-gcp.ps1
 deploy-gcp.sh
 
+
+.imposter-data
+test-results
+playwright-report
+tests
+.env*
