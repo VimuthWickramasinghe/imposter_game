@@ -192,22 +192,24 @@ function TeamSetupTab() {
         });
         setDbSavedCodes(codeMap);
 
-        // Sync database teams to the game store
-        setGeneratedTeams(
-          res.data.map((t) => ({
-            teamNumber: t.teamNumber,
-            teamCode: t.teamCode,
-            teamName: t.teamName,
-            pairedWithTeam: t.pairedWithTeam,
-          }))
-        );
+        // Sync database teams to the game store only if game is not running
+        if (!state.isGameRunning && state.currentRound === 0) {
+          setGeneratedTeams(
+            res.data.map((t) => ({
+              teamNumber: t.teamNumber,
+              teamCode: t.teamCode,
+              teamName: t.teamName,
+              pairedWithTeam: t.pairedWithTeam,
+            }))
+          );
+        }
       }
     });
 
     return () => {
       isMounted = false;
     };
-  }, [setGeneratedTeams]);
+  }, [setGeneratedTeams, state.isGameRunning, state.currentRound]);
 
   // Manual trigger when user clicks "Sync from DB"
   const handleManualSync = async () => {
@@ -1776,6 +1778,13 @@ export default function AdminPage() {
   const router = useRouter();
   const { state, resetGameProgress } = useGame();
   const [activeTab, setActiveTab] = useState<AdminTab>(state.isGameRunning ? 'live' : 'setup');
+
+  // Auto-switch to Live tab if game is running
+  useEffect(() => {
+    if (state.isGameRunning) {
+      setActiveTab('live');
+    }
+  }, [state.isGameRunning]);
 
   if (!state.isAdminLoggedIn) {
     return <AuthGate />;

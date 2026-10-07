@@ -30,6 +30,7 @@ export interface Participant {
   teamNumber: number;
   playerName: string;
   joinedAt: number;
+  deviceId?: string;
 }
 
 export interface GeneratedTeam {
@@ -186,6 +187,8 @@ export interface GameState {
   timerIsRunning: boolean;
   timerFinished: boolean;
   access: AccessSettings;
+  stateVersion: number;
+  updatedAt: number;
 }
 
 function buildTeamsFromGenerated(gen: GeneratedTeam[]): Team[] {
@@ -230,6 +233,8 @@ const defaultState: GameState = {
     mapVisibleToParticipants: true,
     participantCanSeeScores: true,
   },
+  stateVersion: 0,
+  updatedAt: 0,
 };
 
 const STORAGE_KEY = 'imposter_game_state_v2';
@@ -295,7 +300,7 @@ export interface GameContextType {
   updateRoundPlanItem: (roundIndex: number, update: Partial<RoundPlanItem>) => void;
   setRoundPlans: (plans: RoundPlanItem[]) => void;
   // Tab 3: Lobby & Start
-  registerParticipant: (teamNumber: number, code: string, playerName?: string) => boolean;
+  registerParticipant: (teamNumber: number, code: string, playerName?: string, deviceId?: string) => boolean;
   removeParticipant: (participantId: string) => void;
   simulateParticipantJoin: (teamNumber: number) => void;
   clearParticipants: () => void;
@@ -324,7 +329,14 @@ export function GameProvider({ children }: { children: ReactNode }) {
   // Synchronize state changes to localStorage, BroadcastChannel, and Supabase Realtime
   const updateAndBroadcast = (updater: (prev: GameState) => GameState) => {
     setStateInternal((prev) => {
-      const next = sanitizeGameState(updater(prev));
+      const intermediate = updater(prev);
+      const nextVersion = (prev.stateVersion ?? 0) + 1;
+      const next = sanitizeGameState({
+        ...intermediate,
+        stateVersion: nextVersion,
+        updatedAt: Date.now(),
+      });
+
       if (typeof window !== 'undefined') {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -350,6 +362,32 @@ export function GameProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    // Helper to safely apply an incoming external state update
+    const applyIncomingState = (incoming: unknown) => {
+      if (!incoming || typeof incoming !== 'object') return;
+      const incState = incoming as Partial<GameState>;
+
+      setStateInternal((current) => {
+        // Protect active game from being reverted by stale or unstarted broadcasts
+        const currentActive = current.isGameRunning || current.currentRound > 0;
+        const incomingActive = incState.isGameRunning || (incState.currentRound ?? 0) > 0;
+
+        if (currentActive && !incomingActive) {
+          // Do not allow an unstarted state from another device to overwrite an active running game!
+          return current;
+        }
+
+        // If incoming version is strictly older than current, ignore it
+        const currentVer = current.stateVersion ?? 0;
+        const incomingVer = incState.stateVersion ?? 0;
+        if (incomingVer > 0 && currentVer > 0 && incomingVer < currentVer) {
+          return current;
+        }
+
+        return sanitizeGameState(incState as GameState);
+      });
+    };
+
     let cleanup = () => {};
 
     if (typeof BroadcastChannel !== 'undefined') {
@@ -358,7 +396,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
       channel.onmessage = (event) => {
         if (event.data?.type === 'STATE_UPDATE' && event.data.payload) {
-          setStateInternal(sanitizeGameState(event.data.payload));
+          applyIncomingState(event.data.payload);
         }
       };
 
@@ -370,7 +408,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         if (e.key === STORAGE_KEY && e.newValue) {
           try {
             const parsed = JSON.parse(e.newValue);
-            setStateInternal(sanitizeGameState(parsed));
+            applyIncomingState(parsed);
           } catch {
             // ignore
           }
@@ -391,7 +429,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       sbChannel
         .on('broadcast', { event: 'STATE_UPDATE' }, ({ payload }) => {
           if (payload && typeof payload === 'object') {
-            setStateInternal(sanitizeGameState(payload as GameState));
+            applyIncomingState(payload);
           }
         })
         .subscribe();
@@ -622,7 +660,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   // ─── TAB 3: Lobby & Player Monitoring Actions ──────────────────────────────
 
-  const registerParticipant = (teamNumber: number, code: string, playerName?: string): boolean => {
+  const registerParticipant = (teamNumber: number, code: string, playerName?: string, deviceId?: string): boolean => {
     // If the game has already started, only allow joining if the team has NOT been eliminated!
     const isGameStarted = state.isGameRunning || state.currentRound > 0;
     if (isGameStarted) {
@@ -640,12 +678,43 @@ export function GameProvider({ children }: { children: ReactNode }) {
           return s; // Eliminated team!
         }
       }
+
+      // If this device has already registered for this team, do not count as a new participant!
+      if (deviceId) {
+        const existingDevice = s.participants.find(
+          (p) => p.deviceId === deviceId && p.teamNumber === teamNumber
+        );
+        if (existingDevice) {
+          // Already logged in from this device, keep state unchanged
+          return s;
+        }
+
+        // If the device switched teams, replace the old registration
+        const existingOnOtherTeam = s.participants.find((p) => p.deviceId === deviceId);
+        if (existingOnOtherTeam) {
+          const filtered = s.participants.filter((p) => p.deviceId !== deviceId);
+          const count = filtered.filter((p) => p.teamNumber === teamNumber).length + 1;
+          const updatedParticipant: Participant = {
+            id: existingOnOtherTeam.id,
+            teamNumber,
+            playerName: playerName || existingOnOtherTeam.playerName || `Player ${count}`,
+            joinedAt: Date.now(),
+            deviceId,
+          };
+          return {
+            ...s,
+            participants: [...filtered, updatedParticipant],
+          };
+        }
+      }
+
       const count = s.participants.filter((p) => p.teamNumber === teamNumber).length + 1;
       const newParticipant: Participant = {
         id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         teamNumber,
         playerName: playerName || `Player ${count}`,
         joinedAt: Date.now(),
+        deviceId,
       };
 
       return {

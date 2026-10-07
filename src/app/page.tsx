@@ -29,13 +29,20 @@ export default function Home() {
     const joinSectionRef = useRef<HTMLDivElement | null>(null);
     const numberInputRef = useRef<HTMLInputElement | null>(null);
 
-    // Sync stored team from storage on mount
+    // Sync stored team and device ID on mount
     useEffect(() => {
         try {
+            // Retrieve or generate persistent device identifier
+            let devId = localStorage.getItem("imposter_device_id");
+            if (!devId) {
+                devId = `dev_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+                localStorage.setItem("imposter_device_id", devId);
+            }
+
             const raw = sessionStorage.getItem("imposter-team") || localStorage.getItem("imposter-team");
             if (raw) {
                 const parsed = JSON.parse(raw);
-                if (parsed && typeof parsed.teamNumber === "number") {
+                if (parsed && typeof parsed.teamNumber === "number" && typeof parsed.teamCode === "string") {
                     setStoredTeam(parsed);
                 }
             }
@@ -43,6 +50,51 @@ export default function Home() {
             // ignore
         }
     }, []);
+
+    // Get device ID helper
+    const getDeviceId = (): string => {
+        if (typeof window === "undefined") return "";
+        let devId = localStorage.getItem("imposter_device_id");
+        if (!devId) {
+            devId = `dev_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+            localStorage.setItem("imposter_device_id", devId);
+        }
+        return devId;
+    };
+
+    // Quick rejoin function using saved credentials (does not ask for code again)
+    const handleRejoinUsingSavedCredentials = (e?: React.MouseEvent) => {
+        if (e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+        if (!storedTeam) return;
+
+        // If game is started, check if team was eliminated
+        if (isGameStarted) {
+            const activeTeamIds = state.teams.map((t) => t.id);
+            if (!activeTeamIds.includes(storedTeam.teamNumber)) {
+                setMessage(`⚠️ Table ${storedTeam.teamNumber} was eliminated. Late entry is not permitted.`);
+                return;
+            }
+        }
+
+        const devId = getDeviceId();
+        registerParticipant(storedTeam.teamNumber, storedTeam.teamCode, undefined, devId);
+
+        setJoinOpen(false);
+
+        try {
+            router.push("/participants");
+        } catch {
+            window.location.href = "/participants";
+        }
+        setTimeout(() => {
+            if (window.location.pathname !== "/participants") {
+                window.location.assign("/participants");
+            }
+        }, 120);
+    };
 
     // Pre-load latest teams from database on page load so mobile validation is instantaneous (only before game starts)
     useEffect(() => {
@@ -147,13 +199,15 @@ export default function Home() {
             return;
         }
 
-        registerParticipant(number, code);
+        const devId = getDeviceId();
+        registerParticipant(number, code, undefined, devId);
 
         // Store in both sessionStorage and localStorage for rock-solid mobile persistence
         const sessionPayload = JSON.stringify({ teamNumber: number, teamCode: code });
         try {
             sessionStorage.setItem("imposter-team", sessionPayload);
             localStorage.setItem("imposter-team", sessionPayload);
+            setStoredTeam({ teamNumber: number, teamCode: code });
         } catch {
             // Storage quota / privacy mode fallback
         }
@@ -331,22 +385,32 @@ export default function Home() {
                                     🔒 Game in Progress — Joining Closed
                                 </span>
                                 {storedTeam && state.teams.some((t) => t.id === storedTeam.teamNumber) && (
-                                    <Link
-                                        href="/participants"
-                                        className="button button-gold text-sm font-bold"
+                                    <button
+                                        type="button"
+                                        onClick={handleRejoinUsingSavedCredentials}
+                                        className="button button-gold text-sm font-bold shadow-md cursor-pointer animate-bounce"
                                     >
-                                        Resume Table {storedTeam.teamNumber} Screen →
-                                    </Link>
+                                        ⚡ Rejoin Table {storedTeam.teamNumber} →
+                                    </button>
                                 )}
                             </div>
                         ) : (
                             <>
+                                {storedTeam && (
+                                    <button
+                                        type="button"
+                                        className="button button-gold text-sm font-bold shadow-md cursor-pointer flex items-center gap-2"
+                                        onClick={handleRejoinUsingSavedCredentials}
+                                    >
+                                        <span>⚡</span> Rejoin Table {storedTeam.teamNumber} (Saved Device) →
+                                    </button>
+                                )}
                                 <button
                                     type="button"
-                                    className="button button-gold"
+                                    className={`button ${!storedTeam ? 'button-gold' : 'border border-gray-300 bg-white text-gray-800 hover:bg-gray-100'}`}
                                     onClick={handleOpenJoinModal}
                                 >
-                                    Join the game <span aria-hidden="true">→</span>
+                                    {storedTeam ? "Join a Different Table" : "Join the game"} <span aria-hidden="true">→</span>
                                 </button>
                                 <a className="text-link" href="#how-to-play">
                                     See how it works ↓
@@ -367,12 +431,13 @@ export default function Home() {
                                     The host has already locked the lobby and started the game. Late entry is not permitted.
                                 </p>
                                 {storedTeam && state.teams.some((t) => t.id === storedTeam.teamNumber) ? (
-                                    <Link
-                                        href="/participants"
-                                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition"
+                                    <button
+                                        type="button"
+                                        onClick={handleRejoinUsingSavedCredentials}
+                                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer"
                                     >
-                                        Resume Table {storedTeam.teamNumber} Screen →
-                                    </Link>
+                                        ⚡ Rejoin Table {storedTeam.teamNumber} Screen →
+                                    </button>
                                 ) : (
                                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-left max-w-xs mx-auto text-xs text-amber-800">
                                         <p className="font-bold mb-0.5">Lobby Locked</p>
@@ -384,11 +449,51 @@ export default function Home() {
                             </div>
                         ) : (
                             <>
+                                {storedTeam && (
+                                    <div className="mb-5 p-4 rounded-xl bg-amber-50/90 border border-amber-200 text-left">
+                                        <div className="flex items-center justify-between">
+                                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/80 px-2 py-0.5 rounded">
+                                                Device Remembered
+                                            </span>
+                                            <span className="text-xs font-mono font-bold text-gray-500">
+                                                Table {storedTeam.teamNumber}
+                                            </span>
+                                        </div>
+                                        <p className="text-xs text-gray-700 mt-2 font-medium">
+                                            This device previously checked in as <strong>Table {storedTeam.teamNumber}</strong>. You can rejoin directly without re-typing the code!
+                                        </p>
+                                        <div className="mt-3 flex items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={handleRejoinUsingSavedCredentials}
+                                                className="bg-amber-400 hover:bg-amber-300 text-gray-950 font-black text-xs px-4 py-2 rounded-lg transition shadow-xs flex items-center gap-1.5 cursor-pointer"
+                                            >
+                                                <span>⚡</span> Rejoin Table {storedTeam.teamNumber} Now
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    try {
+                                                        sessionStorage.removeItem("imposter-team");
+                                                        localStorage.removeItem("imposter-team");
+                                                    } catch {}
+                                                    setStoredTeam(null);
+                                                }}
+                                                className="text-[11px] text-gray-500 hover:text-red-600 underline cursor-pointer px-2 py-1"
+                                            >
+                                                Switch Table
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+
                                 <div className="flex items-center gap-2 mb-2">
                                     <span className="w-6 h-6 rounded-md bg-amber-400 text-gray-900 font-bold text-xs flex items-center justify-center">
                                         🎯
                                     </span>
-                                    <h2 className="text-base font-bold text-gray-900">Player Check-In</h2>
+                                    <h2 className="text-base font-bold text-gray-900">
+                                        {storedTeam ? "Or Join With Code" : "Player Check-In"}
+                                    </h2>
                                 </div>
                                 <p className="text-xs text-gray-500 mb-4">
                                     Enter your Table Number and 4-letter code from your printed team slip:
@@ -604,9 +709,34 @@ export default function Home() {
                             </div>
                         ) : (
                             <>
-                                <div className="eyebrow mono">Player check-in</div>
+                                {storedTeam && (
+                                    <div className="mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-left">
+                                        <div className="flex items-center justify-between mb-1">
+                                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-200/80 px-2 py-0.5 rounded">
+                                                Saved Credentials
+                                            </span>
+                                            <span className="text-xs font-mono font-bold text-gray-600">
+                                                Table {storedTeam.teamNumber}
+                                            </span>
+                                        </div>
+                                        <p className="text-xs text-gray-600 mb-2.5">
+                                            Rejoin Table {storedTeam.teamNumber} without entering your code again:
+                                        </p>
+                                        <button
+                                            type="button"
+                                            onClick={handleRejoinUsingSavedCredentials}
+                                            className="w-full bg-amber-400 hover:bg-amber-300 text-gray-950 font-black text-xs py-2.5 px-3 rounded-lg transition shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                                        >
+                                            <span>⚡</span> Rejoin Table {storedTeam.teamNumber} Directly
+                                        </button>
+                                    </div>
+                                )}
+
+                                <div className="eyebrow mono">
+                                    {storedTeam ? "Or enter different code" : "Player check-in"}
+                                </div>
                                 <h2 id="join-title" className="display">
-                                    Join your team
+                                    {storedTeam ? "Join another table" : "Join your team"}
                                 </h2>
                                 <p>
                                     Enter your table number and the 4-letter code from your printed slip.
