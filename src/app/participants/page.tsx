@@ -246,33 +246,21 @@ export default function ParticipantsPage() {
         }
     }, []);
 
-    // If local state only has dummy teams, load real teams from Supabase (only before game starts)
-    useEffect(() => {
-        if (!state.isGameRunning && state.currentRound === 0 && state.generatedTeams.length <= 4) {
-            loadTeamsFromDatabase().then((res) => {
-                if (res.success && res.data.length > 0) {
-                    setGeneratedTeams(res.data);
-                }
-            });
-        }
-    }, [state.isGameRunning, state.currentRound, state.generatedTeams.length, setGeneratedTeams]);
-
     const isGameStarted = state.isGameRunning || state.phase !== 'setup' || state.currentRound > 0;
     const myTeam = team ? state.teams.find((t) => t.id === team.teamNumber) : null;
     const currentRound = state.rounds[state.currentRound - 1];
     const hasVoted = myTeam?.votedFor !== null && myTeam?.votedFor !== undefined;
 
+    // Security fix: strictly never expose secret word to imposters to prevent clue-validator cheating
     const activeSecretWord =
-        myTeam?.word ||
-        currentRound?.word ||
-        state.roundPlans.find((r) => r.roundNumber === state.currentRound)?.word ||
-        "";
+        myTeam && !myTeam.isImposter
+            ? (myTeam.word || currentRound?.word || "")
+            : "";
 
     const activeHintText =
-        myTeam?.hint ||
-        currentRound?.hint ||
-        state.roundPlans.find((r) => r.roundNumber === state.currentRound)?.hint ||
-        "";
+        myTeam && myTeam.isImposter
+            ? (myTeam.hint || currentRound?.hint || "")
+            : "";
 
     // Submissions for this team in the active round
     const teamRoundSubmissions = team

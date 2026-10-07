@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import Link from "next/link";
 import { useGame } from "@/store/gameContext";
+import { supabase } from "@/lib/supabase";
 import type { Team } from "@/store/gameStore";
 
 // Vibrant wheel colors
@@ -76,6 +77,23 @@ export default function DisplayPage() {
                 if (d?.loginUrl) setLoginUrl(d.loginUrl);
             })
             .catch(() => {});
+    }, []);
+
+    // Request state sync on mount and periodically in case of Wi-Fi blips in the hall
+    useEffect(() => {
+        const reqSync = () => {
+            if (supabase && typeof window !== "undefined") {
+                const sbChannel = supabase.channel("imposter_game_realtime_sync");
+                sbChannel.send({
+                    type: "broadcast",
+                    event: "REQUEST_SYNC",
+                    payload: {},
+                });
+            }
+        };
+        reqSync();
+        const interval = setInterval(reqSync, 10000);
+        return () => clearInterval(interval);
     }, []);
 
     // Spin Wheel state
@@ -534,13 +552,19 @@ export default function DisplayPage() {
                         {/* Status Header */}
                         <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 flex flex-col md:flex-row items-center justify-between gap-4">
                             <div>
-                                <div className="flex items-center gap-2 mb-1">
+                                <div className="flex items-center gap-2 mb-1 flex-wrap">
                                     <span className="bg-blue-600 text-white text-[11px] font-extrabold uppercase px-2.5 py-0.5 rounded-full">
                                         Round {state.currentRound}
                                     </span>
                                     <span className="bg-purple-600 text-white text-[11px] font-extrabold uppercase px-2.5 py-0.5 rounded-full">
                                         Collection {state.currentCollection} of 3
                                     </span>
+                                    {state.timerIsRunning && (
+                                        <span className="bg-amber-400 text-slate-950 font-mono text-[11px] font-black px-2.5 py-0.5 rounded-full flex items-center gap-1 animate-pulse">
+                                            <span>⏱️</span>
+                                            <span>{Math.floor(state.timerRemaining / 60)}:{(state.timerRemaining % 60).toString().padStart(2, '0')}</span>
+                                        </span>
+                                    )}
                                 </div>
                                 <h2 className="text-2xl md:text-3xl font-black text-white">
                                     Live Clue Gathering

@@ -15,7 +15,7 @@ const steps = [
 
 export default function Home() {
     const router = useRouter();
-    const { state, registerParticipant, setGeneratedTeams } = useGame();
+    const { state, registerParticipant } = useGame();
     const [joinOpen, setJoinOpen] = useState(false);
     const [teamCode, setTeamCode] = useState("");
     const [teamNumber, setTeamNumber] = useState("");
@@ -62,6 +62,14 @@ export default function Home() {
         return devId;
     };
 
+    const handleOpenJoinModal = () => {
+        openTimeRef.current = Date.now();
+        setJoinOpen(true);
+        setTimeout(() => {
+            numberInputRef.current?.focus();
+        }, 100);
+    };
+
     // Quick rejoin function using saved credentials (does not ask for code again)
     const handleRejoinUsingSavedCredentials = (e?: React.MouseEvent) => {
         if (e) {
@@ -96,16 +104,18 @@ export default function Home() {
         }, 120);
     };
 
-    // Pre-load latest teams from database on page load so mobile validation is instantaneous (only before game starts)
+    // Pre-load latest teams from database silently into memory for fast code verification
+    const [cachedTeams, setCachedTeams] = useState<{ teamNumber: number; teamCode: string }[]>([]);
+
     useEffect(() => {
-        if (!state.isGameRunning && state.currentRound === 0 && state.generatedTeams.length <= 4) {
+        if (!state.isGameRunning && state.currentRound === 0) {
             loadTeamsFromDatabase().then((res) => {
                 if (res.success && res.data.length > 0) {
-                    setGeneratedTeams(res.data);
+                    setCachedTeams(res.data);
                 }
             });
         }
-    }, [state.isGameRunning, state.currentRound, state.generatedTeams.length, setGeneratedTeams]);
+    }, [state.isGameRunning, state.currentRound]);
 
 
     const handleBackdropClick = (e: React.MouseEvent) => {
@@ -155,14 +165,20 @@ export default function Home() {
             isValid = true;
         }
 
-        // 2. Fallback to Supabase database lookup (essential when accessing from phone on local network)
+        // 2. Check cached teams from DB
+        if (!isValid && cachedTeams.length > 0) {
+            const cached = cachedTeams.find((t) => t.teamNumber === number);
+            if (cached && cached.teamCode.toUpperCase() === code) {
+                isValid = true;
+            }
+        }
+
+        // 3. Fallback direct database query without broadcasting to other devices
         if (!isValid) {
             try {
                 const dbRes = await loadTeamsFromDatabase();
                 if (dbRes.success && dbRes.data.length > 0) {
-                    if (!state.isGameRunning && state.currentRound === 0) {
-                        setGeneratedTeams(dbRes.data);
-                    }
+                    setCachedTeams(dbRes.data);
                     const dbTeam = dbRes.data.find((t) => t.teamNumber === number);
                     if (dbTeam && dbTeam.teamCode.toUpperCase() === code) {
                         isValid = true;

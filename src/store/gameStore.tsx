@@ -9,6 +9,14 @@ import {
   saveTeamSubmissionToDatabase,
   loadSubmissionsFromDatabase,
   clearAllSubmissionsFromDatabase,
+  saveParticipantToDatabase,
+  loadParticipantsFromDatabase,
+  clearAllParticipantsFromDatabase,
+  saveVoteToDatabase,
+  loadVotesFromDatabase,
+  clearAllVotesFromDatabase,
+  saveGameStateToDatabase,
+  loadGameStateFromDatabase,
 } from '@/lib/supabase';
 
 export type GamePhase =
@@ -184,6 +192,7 @@ export interface GameState {
   rounds: Round[];
   timerDuration: number;
   timerRemaining: number;
+  timerEndTime: number | null;
   timerIsRunning: boolean;
   timerFinished: boolean;
   access: AccessSettings;
@@ -227,6 +236,7 @@ const defaultState: GameState = {
   rounds: [],
   timerDuration: 60,
   timerRemaining: 60,
+  timerEndTime: null,
   timerIsRunning: false,
   timerFinished: false,
   access: {
@@ -350,6 +360,18 @@ export function GameProvider({ children }: { children: ReactNode }) {
               payload: next,
             });
           }
+
+          // Persist authoritative game session in Supabase for disaster recovery
+          saveGameStateToDatabase({
+            stateVersion: next.stateVersion,
+            phase: next.phase,
+            currentRound: next.currentRound,
+            currentCollection: next.currentCollection,
+            timerDuration: next.timerDuration,
+            timerEndTime: next.timerEndTime,
+            timerIsRunning: next.timerIsRunning,
+            stateJson: next,
+          }).catch(() => {});
         } catch {
           // ignore
         }
@@ -384,7 +406,16 @@ export function GameProvider({ children }: { children: ReactNode }) {
           return current;
         }
 
-        return sanitizeGameState(incState as GameState);
+        const merged = sanitizeGameState({
+          ...current,
+          ...(incState as GameState),
+        });
+
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+        } catch {}
+
+        return merged;
       });
     };
 
@@ -420,7 +451,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    // Supabase Realtime channel for cross-device sync (e.g. mobile phones connecting to host)
+    // Supabase Realtime channel for cross-device sync
     let cleanupSb = () => {};
     if (supabase && isSupabaseConfigured) {
       const sbChannel = supabase.channel('imposter_game_realtime_sync');
@@ -431,6 +462,92 @@ export function GameProvider({ children }: { children: ReactNode }) {
           if (payload && typeof payload === 'object') {
             applyIncomingState(payload);
           }
+        })
+        .on('broadcast', { event: 'PARTICIPANT_JOINED' }, ({ payload }) => {
+          if (!payload || typeof payload !== 'object') return;
+          const p = payload as { id?: string; teamNumber: number; deviceId?: string; playerName?: string; joinedAt?: number };
+          setStateInternal((current) => {
+            const devId = p.deviceId;
+            if (devId) {
+              const exists = current.participants.some((ep) => ep.deviceId === devId && ep.teamNumber === p.teamNumber);
+              if (exists) return current;
+              const filtered = current.participants.filter((ep) => ep.deviceId !== devId);
+              const count = filtered.filter((ep) => ep.teamNumber === p.teamNumber).length + 1;
+              const newPart: Participant = {
+                id: p.id || `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                teamNumber: p.teamNumber,
+                playerName: p.playerName || `Player ${count}`,
+                deviceId: devId,
+                joinedAt: p.joinedAt || Date.now(),
+              };
+              const next = { ...current, participants: [...filtered, newPart] };
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+              return next;
+            }
+            const count = current.participants.filter((ep) => ep.teamNumber === p.teamNumber).length + 1;
+            const newPart: Participant = {
+              id: p.id || `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              teamNumber: p.teamNumber,
+              playerName: p.playerName || `Player ${count}`,
+              deviceId: p.deviceId,
+              joinedAt: p.joinedAt || Date.now(),
+            };
+            const next = { ...current, participants: [...current.participants, newPart] };
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            return next;
+          });
+        })
+        .on('broadcast', { event: 'CLUE_SUBMITTED' }, ({ payload }) => {
+          if (!payload || typeof payload !== 'object') return;
+          const sub = payload as TeamSubmission;
+          setStateInternal((current) => {
+            const existing = current.submissions.filter(
+              (s) => !(s.teamNumber === sub.teamNumber && s.roundNumber === sub.roundNumber && s.collectionNumber === sub.collectionNumber)
+            );
+            const updatedTeams = current.teams.map((t) =>
+              t.id === sub.teamNumber ? { ...t, hasSubmittedWord: true, submittedWord: sub.answer } : t
+            );
+            const next = { ...current, teams: updatedTeams, submissions: [...existing, sub] };
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            return next;
+          });
+        })
+        .on('broadcast', { event: 'VOTE_CAST' }, ({ payload }) => {
+          if (!payload || typeof payload !== 'object') return;
+          const { voterTeamId, targetTeamId } = payload as { voterTeamId: number; targetTeamId: number };
+          setStateInternal((current) => {
+            const rounds = [...current.rounds];
+            const rIdx = current.currentRound > 0 ? current.currentRound - 1 : rounds.length - 1;
+            if (rIdx < 0 || !rounds[rIdx]) return current;
+            const curRound = { ...rounds[rIdx] };
+            curRound.votes = { ...curRound.votes, [voterTeamId]: targetTeamId };
+            const already = curRound.voteOrder.includes(voterTeamId);
+            const voteOrder = already ? curRound.voteOrder : [...curRound.voteOrder, voterTeamId];
+            const imposterIds = curRound.imposterTeamIds.length > 0 ? curRound.imposterTeamIds : [curRound.imposterTeamId];
+            const firstCorrect = voteOrder.find(
+              (vid) => imposterIds.includes(curRound.votes[vid]) && !imposterIds.includes(vid)
+            ) ?? null;
+            curRound.voteOrder = voteOrder;
+            curRound.firstCorrectTeamId = firstCorrect;
+            rounds[rIdx] = curRound;
+            const teams = current.teams.map((t) => (t.id === voterTeamId ? { ...t, votedFor: targetTeamId } : t));
+            const next = { ...current, rounds, teams };
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            return next;
+          });
+        })
+        .on('broadcast', { event: 'REQUEST_SYNC' }, () => {
+          // If host receives request sync, broadcast current state to help new/rejoining participant
+          setStateInternal((current) => {
+            if (current.isAdminLoggedIn && supabaseChannelRef.current) {
+              supabaseChannelRef.current.send({
+                type: 'broadcast',
+                event: 'STATE_UPDATE',
+                payload: current,
+              });
+            }
+            return current;
+          });
         })
         .subscribe();
 
@@ -459,7 +576,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         }
       });
 
-      // Load existing submissions from Supabase database if local submissions are empty
+      // Load existing submissions from Supabase database
       loadSubmissionsFromDatabase().then((res) => {
         if (res.success && res.data.length > 0) {
           setStateInternal((current) => {
@@ -473,6 +590,51 @@ export function GameProvider({ children }: { children: ReactNode }) {
           });
         }
       });
+
+      // Load participants from Supabase database
+      loadParticipantsFromDatabase().then((res) => {
+        if (res.success && res.data.length > 0) {
+          setStateInternal((current) => {
+            const existingDeviceIds = new Set(current.participants.map((p) => p.deviceId).filter(Boolean));
+            const toAdd = res.data.filter((p) => !p.deviceId || !existingDeviceIds.has(p.deviceId));
+            if (toAdd.length === 0) return current;
+            return {
+              ...current,
+              participants: [...current.participants, ...toAdd],
+            };
+          });
+        }
+      });
+
+      // Load votes from Supabase database
+      loadVotesFromDatabase().then((res) => {
+        if (res.success && res.data.length > 0) {
+          setStateInternal((current) => {
+            if (current.rounds.length === 0) return current;
+            const rounds = [...current.rounds];
+            const rIdx = current.currentRound > 0 ? current.currentRound - 1 : rounds.length - 1;
+            if (rIdx < 0 || !rounds[rIdx]) return current;
+            const curRound = { ...rounds[rIdx] };
+            const roundVotes = res.data.filter((v) => v.roundNumber === curRound.number);
+            if (roundVotes.length === 0) return current;
+            roundVotes.forEach((v) => {
+              curRound.votes[v.voterTeamId] = v.targetTeamId;
+              if (!curRound.voteOrder.includes(v.voterTeamId)) {
+                curRound.voteOrder.push(v.voterTeamId);
+              }
+            });
+            rounds[rIdx] = curRound;
+            return { ...current, rounds };
+          });
+        }
+      });
+
+      // Load authoritative state session from Supabase database
+      loadGameStateFromDatabase().then((res) => {
+        if (res.success && res.stateJson) {
+          applyIncomingState(res.stateJson);
+        }
+      });
     }
 
     return () => {
@@ -481,41 +643,32 @@ export function GameProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Timer countdown ticker
+  // Timer countdown ticker: computes locally from timestamp (ZERO WebSocket broadcasts per tick!)
   useEffect(() => {
-    if (state.timerIsRunning && state.timerRemaining > 0) {
-      timerIntervalRef.current = setInterval(() => {
-        updateAndBroadcast((s) => {
-          if (!s.timerIsRunning) return s;
-          if (s.timerRemaining <= 1) {
-            // Timer ran down! Play bell sound!
+    if (state.timerIsRunning && state.timerEndTime) {
+      const interval = setInterval(() => {
+        const remaining = Math.max(0, Math.ceil((state.timerEndTime! - Date.now()) / 1000));
+        setStateInternal((prev) => {
+          if (prev.timerRemaining === remaining && (remaining > 0 || prev.timerFinished)) return prev;
+          if (remaining <= 0) {
             playBellSound();
             return {
-              ...s,
+              ...prev,
               timerRemaining: 0,
               timerIsRunning: false,
               timerFinished: true,
             };
           }
           return {
-            ...s,
-            timerRemaining: s.timerRemaining - 1,
+            ...prev,
+            timerRemaining: remaining,
           };
         });
-      }, 1000);
-    } else {
-      if (timerIntervalRef.current) {
-        clearInterval(timerIntervalRef.current);
-        timerIntervalRef.current = null;
-      }
-    }
+      }, 250);
 
-    return () => {
-      if (timerIntervalRef.current) {
-        clearInterval(timerIntervalRef.current);
-      }
-    };
-  }, [state.timerIsRunning, state.timerRemaining]);
+      return () => clearInterval(interval);
+    }
+  }, [state.timerIsRunning, state.timerEndTime]);
 
   const loginAdmin = (username: string, password = ''): boolean => {
     updateAndBroadcast((s) => ({
@@ -536,7 +689,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
   // ─── TAB 1: Team Setup Actions ─────────────────────────────────────────────
 
   const setNumTeams = (count: number) => {
-    const validCount = Math.max(2, Math.min(16, count));
+    const validCount = Math.max(2, Math.min(50, count));
     updateAndBroadcast((s) => {
       if (s.isGameRunning || s.currentRound > 0) return s;
       const currentGen = s.generatedTeams;
@@ -670,58 +823,74 @@ export function GameProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    updateAndBroadcast((s) => {
-      const gameInProgress = s.isGameRunning || s.currentRound > 0;
-      if (gameInProgress) {
-        const activeIds = s.teams.map((t) => t.id);
-        if (!activeIds.includes(teamNumber)) {
-          return s; // Eliminated team!
-        }
-      }
+    const devId = deviceId || (typeof window !== 'undefined' ? localStorage.getItem('imposter_device_id') : '') || undefined;
+    const participantName = playerName || `Player Table ${teamNumber}`;
+    const participantId = `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-      // If this device has already registered for this team, do not count as a new participant!
-      if (deviceId) {
+    // 1. Persist to Supabase database for rock-solid durability
+    if (devId) {
+      saveParticipantToDatabase({
+        teamNumber,
+        deviceId: devId,
+        playerName: participantName,
+      }).catch(() => {});
+    }
+
+    // 2. Broadcast lightweight PARTICIPANT_JOINED event (avoids full state broadcast storm)
+    if (supabaseChannelRef.current) {
+      supabaseChannelRef.current.send({
+        type: 'broadcast',
+        event: 'PARTICIPANT_JOINED',
+        payload: {
+          id: participantId,
+          teamNumber,
+          playerName: participantName,
+          deviceId: devId,
+          joinedAt: Date.now(),
+        },
+      });
+    }
+
+    // 3. Update local state
+    setStateInternal((s) => {
+      if (devId) {
         const existingDevice = s.participants.find(
-          (p) => p.deviceId === deviceId && p.teamNumber === teamNumber
+          (p) => p.deviceId === devId && p.teamNumber === teamNumber
         );
-        if (existingDevice) {
-          // Already logged in from this device, keep state unchanged
-          return s;
-        }
+        if (existingDevice) return s;
 
-        // If the device switched teams, replace the old registration
-        const existingOnOtherTeam = s.participants.find((p) => p.deviceId === deviceId);
-        if (existingOnOtherTeam) {
-          const filtered = s.participants.filter((p) => p.deviceId !== deviceId);
-          const count = filtered.filter((p) => p.teamNumber === teamNumber).length + 1;
-          const updatedParticipant: Participant = {
-            id: existingOnOtherTeam.id,
-            teamNumber,
-            playerName: playerName || existingOnOtherTeam.playerName || `Player ${count}`,
-            joinedAt: Date.now(),
-            deviceId,
-          };
-          return {
-            ...s,
-            participants: [...filtered, updatedParticipant],
-          };
-        }
+        const filtered = s.participants.filter((p) => p.deviceId !== devId);
+        const count = filtered.filter((p) => p.teamNumber === teamNumber).length + 1;
+        const updatedParticipant: Participant = {
+          id: participantId,
+          teamNumber,
+          playerName: participantName || `Player ${count}`,
+          joinedAt: Date.now(),
+          deviceId: devId,
+        };
+        const next = { ...s, participants: [...filtered, updatedParticipant] };
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+        return next;
       }
 
       const count = s.participants.filter((p) => p.teamNumber === teamNumber).length + 1;
       const newParticipant: Participant = {
-        id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: participantId,
         teamNumber,
-        playerName: playerName || `Player ${count}`,
+        playerName: participantName || `Player ${count}`,
         joinedAt: Date.now(),
-        deviceId,
+        deviceId: devId,
       };
-
-      return {
-        ...s,
-        participants: [...s.participants, newParticipant],
-      };
+      const next = { ...s, participants: [...s.participants, newParticipant] };
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      return next;
     });
+
+    // 4. If host is logged in, broadcast authoritative state
+    if (state.isAdminLoggedIn) {
+      updateAndBroadcast((s) => s);
+    }
+
     return true;
   };
 
@@ -734,12 +903,21 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   const simulateParticipantJoin = (teamNumber: number) => {
     const count = state.participants.filter((p) => p.teamNumber === teamNumber).length + 1;
+    const simDevId = `sim_dev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newParticipant: Participant = {
       id: `sim_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       teamNumber,
       playerName: `Player ${count}`,
       joinedAt: Date.now(),
+      deviceId: simDevId,
     };
+
+    saveParticipantToDatabase({
+      teamNumber,
+      deviceId: simDevId,
+      playerName: newParticipant.playerName,
+    }).catch(() => {});
+
     updateAndBroadcast((s) => ({
       ...s,
       participants: [...s.participants, newParticipant],
@@ -747,6 +925,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
   };
 
   const clearParticipants = () => {
+    clearAllParticipantsFromDatabase().catch(() => {});
     updateAndBroadcast((s) => ({
       ...s,
       participants: [],
@@ -835,6 +1014,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       rounds: [round1],
       submissions: [],
       timerRemaining: s.timerDuration,
+      timerEndTime: null,
       timerIsRunning: false,
       timerFinished: false,
     }));
@@ -848,24 +1028,38 @@ export function GameProvider({ children }: { children: ReactNode }) {
   // ─── TAB 4: Live Status & Game Control Actions ─────────────────────────────
 
   const startTimer = () => {
-    updateAndBroadcast((s) => ({
-      ...s,
-      timerIsRunning: true,
-      timerFinished: false,
-    }));
+    updateAndBroadcast((s) => {
+      const remaining = s.timerRemaining > 0 ? s.timerRemaining : s.timerDuration;
+      return {
+        ...s,
+        timerRemaining: remaining,
+        timerEndTime: Date.now() + remaining * 1000,
+        timerIsRunning: true,
+        timerFinished: false,
+      };
+    });
   };
 
   const pauseTimer = () => {
-    updateAndBroadcast((s) => ({
-      ...s,
-      timerIsRunning: false,
-    }));
+    updateAndBroadcast((s) => {
+      const remaining = s.timerEndTime
+        ? Math.max(0, Math.ceil((s.timerEndTime - Date.now()) / 1000))
+        : s.timerRemaining;
+      return {
+        ...s,
+        timerRemaining: remaining,
+        timerEndTime: null,
+        timerIsRunning: false,
+      };
+    });
   };
 
   const resetTimer = (seconds?: number) => {
+    const dur = seconds ?? state.timerDuration;
     updateAndBroadcast((s) => ({
       ...s,
-      timerRemaining: seconds ?? s.timerDuration,
+      timerRemaining: dur,
+      timerEndTime: null,
       timerIsRunning: false,
       timerFinished: false,
     }));
@@ -884,6 +1078,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       ...s,
       currentCollection: valid,
       timerRemaining: s.timerDuration,
+      timerEndTime: null,
       timerIsRunning: false,
       timerFinished: false,
     }));
@@ -896,6 +1091,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         ...s,
         currentCollection: next,
         timerRemaining: s.timerDuration,
+        timerEndTime: null,
         timerIsRunning: false,
         timerFinished: false,
       };
@@ -906,74 +1102,116 @@ export function GameProvider({ children }: { children: ReactNode }) {
     const now = new Date();
     const timeFormatted = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     const trimmedAnswer = answer.trim().toUpperCase();
+    const activeColl = collectionNumber ?? state.currentCollection ?? 1;
+    const activeRound = state.currentRound || 1;
 
-    // Persist to Supabase database table "team_submissions"
+    // 1. Persist to Supabase database table "team_submissions"
     saveTeamSubmissionToDatabase({
       teamNumber,
-      roundNumber: state.currentRound || 1,
-      collectionNumber: collectionNumber ?? state.currentCollection ?? 1,
+      roundNumber: activeRound,
+      collectionNumber: activeColl,
       answer: trimmedAnswer,
       timeFormatted,
     }).catch((err) => {
       console.error('Failed to save clue submission to Supabase:', err);
     });
 
-    updateAndBroadcast((s) => {
-      const activeColl = collectionNumber ?? s.currentCollection;
-      const activeRound = s.currentRound;
+    const newSub: TeamSubmission = {
+      teamNumber,
+      roundNumber: activeRound,
+      collectionNumber: activeColl,
+      answer: trimmedAnswer,
+      submittedAt: Date.now(),
+      timeFormatted,
+    };
 
+    // 2. Broadcast lightweight CLUE_SUBMITTED event
+    if (supabaseChannelRef.current) {
+      supabaseChannelRef.current.send({
+        type: 'broadcast',
+        event: 'CLUE_SUBMITTED',
+        payload: newSub,
+      });
+    }
+
+    // 3. Update local state
+    setStateInternal((s) => {
       const existingSubmissions = s.submissions.filter(
         (sub) => !(sub.teamNumber === teamNumber && sub.roundNumber === activeRound && sub.collectionNumber === activeColl)
       );
-      const newSub: TeamSubmission = {
-        teamNumber,
-        roundNumber: activeRound,
-        collectionNumber: activeColl,
-        answer: trimmedAnswer,
-        submittedAt: Date.now(),
-        timeFormatted,
-      };
-
       const updatedTeams = s.teams.map((t) =>
         t.id === teamNumber
           ? { ...t, hasSubmittedWord: true, submittedWord: trimmedAnswer }
           : t
       );
-
-      return {
+      const next = {
         ...s,
         teams: updatedTeams,
         submissions: [...existingSubmissions, newSub],
       };
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      return next;
     });
+
+    if (state.isAdminLoggedIn) {
+      updateAndBroadcast((s) => s);
+    }
   };
 
   const castVote = (voterTeamId: number, targetTeamId: number) => {
-    updateAndBroadcast((s) => {
+    const activeRoundNum = state.currentRound || 1;
+
+    // 1. Persist to Supabase table "game_votes"
+    saveVoteToDatabase({
+      roundNumber: activeRoundNum,
+      voterTeamId,
+      targetTeamId,
+    }).catch(() => {});
+
+    // 2. Broadcast lightweight VOTE_CAST event
+    if (supabaseChannelRef.current) {
+      supabaseChannelRef.current.send({
+        type: 'broadcast',
+        event: 'VOTE_CAST',
+        payload: { voterTeamId, targetTeamId, roundNumber: activeRoundNum },
+      });
+    }
+
+    // 3. Update local state
+    setStateInternal((s) => {
       const rounds = [...s.rounds];
-      const current = { ...rounds[rounds.length - 1] };
+      const rIdx = s.currentRound > 0 ? s.currentRound - 1 : rounds.length - 1;
+      if (rIdx < 0 || !rounds[rIdx]) return s;
+      const current = { ...rounds[rIdx] };
       current.votes = { ...current.votes, [voterTeamId]: targetTeamId };
       const alreadyVoted = current.voteOrder.includes(voterTeamId);
       const voteOrder = alreadyVoted ? current.voteOrder : [...current.voteOrder, voterTeamId];
 
+      const imposterIds = current.imposterTeamIds.length > 0 ? current.imposterTeamIds : [current.imposterTeamId];
       const firstCorrect = voteOrder.find(
-        (vid) => current.imposterTeamIds.includes(current.votes[vid]) && !current.imposterTeamIds.includes(vid)
+        (vid) => imposterIds.includes(current.votes[vid]) && !imposterIds.includes(vid)
       ) ?? null;
 
-      rounds[rounds.length - 1] = { ...current, voteOrder, firstCorrectTeamId: firstCorrect };
+      rounds[rIdx] = { ...current, voteOrder, firstCorrectTeamId: firstCorrect };
       const teams = s.teams.map((t) => (t.id === voterTeamId ? { ...t, votedFor: targetTeamId } : t));
-      return { ...s, rounds, teams };
+      const next = { ...s, rounds, teams };
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      return next;
     });
+
+    if (state.isAdminLoggedIn) {
+      updateAndBroadcast((s) => s);
+    }
   };
 
   /**
    * Resolves the current round:
-   * - Tallies votes and determines if the imposter was caught.
+   * - Tallies votes using majority / plurality logic.
+   * - Imposter is caught if an imposter team receives the highest votes (or ties for highest).
+   * - Imposter survives if hunters voted for an innocent table or didn't identify imposter.
    * - Awards points:
    *   * Imposter survived (+3 pts each imposter).
    *   * Hunters caught imposter: each correct hunter +1 pt, first correct hunter +1 bonus pt (+2 total).
-   * - Records winningTeamIds, roundScoresAwarded, highestScoreAfterRound, topTeamIdsAfterRound, isRevealed.
-   * - If already resolved, returns without duplicating score increments.
    */
   const resolveRoundState = (s: GameState): { rounds: Round[]; teams: Team[] } => {
     const rounds = [...s.rounds];
@@ -990,7 +1228,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
     current.endTime = current.endTime ?? Date.now();
     current.isRevealed = true;
 
-    // Count votes
+    // Count votes for each target table
     const voteCounts: Record<number, number> = {};
     Object.values(current.votes).forEach((targetId) => {
       voteCounts[targetId] = (voteCounts[targetId] || 0) + 1;
@@ -1000,7 +1238,19 @@ export function GameProvider({ children }: { children: ReactNode }) {
       ? current.imposterTeamIds
       : [current.imposterTeamId];
 
-    // Identify which hunters voted for an imposter
+    // Find the highest vote tally
+    const maxVotes = Math.max(...Object.values(voteCounts), 0);
+    const topVotedTeamIds = maxVotes > 0
+      ? Object.entries(voteCounts)
+          .filter(([_, count]) => count === maxVotes)
+          .map(([targetIdStr]) => Number(targetIdStr))
+      : [];
+
+    // Imposter caught if an imposter team received the highest votes (majority / plurality)
+    const imposterCaught = topVotedTeamIds.some((id) => imposterIds.includes(id));
+    current.winner = imposterCaught ? 'hunters' : 'imposters';
+
+    // Identify which hunters correctly voted for an imposter
     const correctHunterVoters = Object.entries(current.votes)
       .filter(([voterIdStr, targetId]) => {
         const vid = Number(voterIdStr);
@@ -1008,15 +1258,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
       })
       .map(([voterIdStr]) => Number(voterIdStr));
 
-    // Imposter survived if NO hunter correctly voted for them
-    const imposterCaught = correctHunterVoters.length > 0;
-    current.winner = imposterCaught ? 'hunters' : 'imposters';
-
     const roundScoresAwarded: Record<number, number> = {};
     const winningTeamIds: number[] = [];
 
     if (!imposterCaught) {
-      // Imposters survived!
+      // Imposters survived! Award +3 points
       imposterIds.forEach((impId) => {
         roundScoresAwarded[impId] = (roundScoresAwarded[impId] || 0) + 3;
         winningTeamIds.push(impId);
@@ -1033,7 +1279,6 @@ export function GameProvider({ children }: { children: ReactNode }) {
       if (current.firstCorrectTeamId && !imposterIds.includes(current.firstCorrectTeamId)) {
         roundScoresAwarded[current.firstCorrectTeamId] =
           (roundScoresAwarded[current.firstCorrectTeamId] || 0) + 1;
-        // Place first correct at the start of winning team list
         if (!winningTeamIds.includes(current.firstCorrectTeamId)) {
           winningTeamIds.unshift(current.firstCorrectTeamId);
         }
@@ -1068,6 +1313,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         phase: 'reveal',
         rounds,
         teams,
+        timerEndTime: null,
         timerIsRunning: false,
       };
     });
@@ -1128,6 +1374,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         rounds: [...resolvedRounds, newRound],
         submissions: [],
         timerRemaining: s.timerDuration,
+        timerEndTime: null,
         timerIsRunning: false,
         timerFinished: false,
       };
@@ -1143,6 +1390,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         rounds,
         teams,
         isGameRunning: false, // Unlocks tabs 1 to 3!
+        timerEndTime: null,
         timerIsRunning: false,
       };
     });
@@ -1155,6 +1403,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
    */
   const resetGameProgress = () => {
     clearAllSubmissionsFromDatabase().catch(() => {});
+    clearAllParticipantsFromDatabase().catch(() => {});
+    clearAllVotesFromDatabase().catch(() => {});
 
     updateAndBroadcast((s) => ({
       ...s,
@@ -1167,6 +1417,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       submissions: [],
       qualifiedTeamIds: [],
       timerRemaining: s.timerDuration,
+      timerEndTime: null,
       timerIsRunning: false,
       timerFinished: false,
       teams: buildTeamsFromGenerated(s.generatedTeams),
