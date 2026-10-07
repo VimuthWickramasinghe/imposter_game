@@ -107,25 +107,6 @@ export default function Home() {
         }
     }, [state.isGameRunning, state.currentRound, state.generatedTeams.length, setGeneratedTeams]);
 
-    const handleOpenJoinModal = (e?: React.MouseEvent) => {
-        if (e) {
-            e.preventDefault();
-            e.stopPropagation();
-        }
-        setMessage("");
-        openTimeRef.current = Date.now();
-
-        // On mobile, also scroll smoothly down to the direct join card
-        if (typeof window !== "undefined" && window.innerWidth < 768 && joinSectionRef.current) {
-            joinSectionRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
-            setTimeout(() => {
-                numberInputRef.current?.focus();
-            }, 300);
-            return;
-        }
-
-        setJoinOpen(true);
-    };
 
     const handleBackdropClick = (e: React.MouseEvent) => {
         // Prevent mobile ghost-click dismissal within 400ms of opening
@@ -405,13 +386,7 @@ export default function Home() {
                                         <span>⚡</span> Rejoin Table {storedTeam.teamNumber} (Saved Device) →
                                     </button>
                                 )}
-                                <button
-                                    type="button"
-                                    className={`button ${!storedTeam ? 'button-gold' : 'border border-gray-300 bg-white text-gray-800 hover:bg-gray-100'}`}
-                                    onClick={handleOpenJoinModal}
-                                >
-                                    {storedTeam ? "Join a Different Table" : "Join the game"} <span aria-hidden="true">→</span>
-                                </button>
+        
                                 <a className="text-link" href="#how-to-play">
                                     See how it works ↓
                                 </a>
