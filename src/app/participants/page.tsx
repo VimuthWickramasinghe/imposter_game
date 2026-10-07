@@ -246,16 +246,16 @@ export default function ParticipantsPage() {
         }
     }, []);
 
-    // If local state only has dummy teams, load real teams from Supabase
+    // If local state only has dummy teams, load real teams from Supabase (only before game starts)
     useEffect(() => {
-        if (state.generatedTeams.length <= 4) {
+        if (!state.isGameRunning && state.currentRound === 0 && state.generatedTeams.length <= 4) {
             loadTeamsFromDatabase().then((res) => {
                 if (res.success && res.data.length > 0) {
                     setGeneratedTeams(res.data);
                 }
             });
         }
-    }, [state.generatedTeams.length, setGeneratedTeams]);
+    }, [state.isGameRunning, state.currentRound, state.generatedTeams.length, setGeneratedTeams]);
 
     const isGameStarted = state.isGameRunning || state.phase !== 'setup' || state.currentRound > 0;
     const myTeam = team ? state.teams.find((t) => t.id === team.teamNumber) : null;
@@ -613,23 +613,21 @@ export default function ParticipantsPage() {
                     )}
                 </section>
             ) : state.phase === 'reveal' ? (
-                <section className="participant-panel">
-                    <p className="participant-label">Round {state.currentRound} Results</p>
-                    <h1 className="text-2xl font-bold my-2">
-                        {currentRound?.winner === 'hunters' ? '🎉 Imposter Caught!' : '🤫 Imposter Escaped!'}
-                    </h1>
-                    <div className="card-box bg-gray-50 border-gray-200 text-left space-y-2">
-                        <p className="text-xs text-gray-500">
-                            Secret Word: <span className="font-mono font-bold text-gray-900">{currentRound?.word}</span>
-                        </p>
-                        <p className="text-xs text-gray-500">
-                            Imposter was: <strong className="text-red-600">Table {currentRound?.imposterTeamId}</strong>
-                        </p>
-                        <p className="text-xs text-gray-500">
-                            Your score: <strong className="text-blue-600">{myTeam?.score ?? 0} points</strong>
-                        </p>
+                <section className="participant-panel text-center py-6">
+                    <div className="w-16 h-16 rounded-full bg-purple-100 text-purple-700 flex items-center justify-center text-3xl mx-auto mb-3">
+                        👀
                     </div>
-                    <p className="text-xs text-gray-400 mt-2">Waiting for host to proceed to next round...</p>
+                    <p className="participant-label">Round {state.currentRound} Concluded</p>
+                    <h1 className="text-2xl font-black text-gray-900 my-2">
+                        Look at the Stage Screen!
+                    </h1>
+                    <p className="text-xs text-gray-500 max-w-xs mx-auto mb-4">
+                        Voting has closed. Look at the main stage display for the Imposter reveal, round winners, and current leaderboard.
+                    </p>
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-gray-100 text-gray-600 text-xs font-semibold">
+                        <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
+                        Waiting for host to proceed...
+                    </div>
                 </section>
             ) : (
                 <section className="participant-panel">

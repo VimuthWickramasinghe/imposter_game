@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { useGame } from '@/store/gameContext';
 import {
@@ -1051,6 +1051,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
     openVotingPhase,
     setCurrentCollection,
     advanceToNextCollection,
+    revealRoundResults,
     advanceToNextRound,
     revealWinnerAndFinish,
   } = useGame();
@@ -1062,7 +1063,20 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
 
   const currentRound = state.rounds[state.currentRound - 1];
   const isVotingPhase = state.phase === 'voting';
+  const isRevealPhase = state.phase === 'reveal';
   const isFinished = state.phase === 'finished';
+
+  const loggedInTeamNumbers = useMemo(
+    () => new Set(state.participants.map((p) => p.teamNumber)),
+    [state.participants]
+  );
+
+  const activeTeams = useMemo(() => {
+    if ((state.isGameRunning || state.currentRound > 0) && loggedInTeamNumbers.size > 0) {
+      return state.teams.filter((t) => loggedInTeamNumbers.has(t.id));
+    }
+    return state.teams;
+  }, [state.isGameRunning, state.currentRound, state.teams, loggedInTeamNumbers]);
 
   return (
     <div className="space-y-5">
@@ -1169,7 +1183,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
             const subsForCol = state.submissions.filter(
               (s) => s.roundNumber === state.currentRound && s.collectionNumber === colNum
             );
-            const isComplete = state.teams.length > 0 && subsForCol.length >= state.teams.length;
+            const isComplete = activeTeams.length > 0 && subsForCol.length >= activeTeams.length;
 
             return (
               <button
@@ -1195,7 +1209,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                       Collection {colNum}
                     </p>
                     <p className="text-[10px] text-gray-500 font-mono">
-                      {subsForCol.length} / {state.teams.length} submitted
+                      {subsForCol.length} / {activeTeams.length} submitted
                     </p>
                   </div>
                 </div>
@@ -1241,12 +1255,12 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                 state.submissions.filter(
                   (s) => s.roundNumber === state.currentRound && s.collectionNumber === state.currentCollection
                 ).length
-              } / {state.teams.length} submitted
+              } / {activeTeams.length} submitted
             </span>
           </div>
         </div>
 
-        {state.teams.length === 0 ? (
+        {activeTeams.length === 0 ? (
           <p className="text-xs text-gray-400 italic py-4">No active teams.</p>
         ) : (
           <div className="overflow-x-auto">
@@ -1267,7 +1281,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {state.teams.map((team) => {
+                {activeTeams.map((team) => {
                   const sub1 = state.submissions.find(
                     (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 1
                   );
@@ -1375,7 +1389,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
       )}
 
       {isVotingPhase && (
-        <div className="bg-green-50 border border-green-200 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div className="bg-green-50 border border-green-200 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <span className="w-10 h-10 rounded-xl bg-green-100 text-green-700 text-xl flex items-center justify-center font-bold">
               🗳️
@@ -1387,9 +1401,198 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
               </p>
             </div>
           </div>
-          <span className="text-xs font-bold bg-green-200 text-green-900 px-3.5 py-1.5 rounded-full whitespace-nowrap">
-            {state.teams.filter((t) => t.votedFor !== null && t.votedFor !== undefined).length} / {state.teams.length} tables voted
-          </span>
+          <div className="flex flex-col sm:flex-row items-end sm:items-center gap-3">
+            <span className="text-xs font-bold bg-green-200 text-green-900 px-3.5 py-1.5 rounded-full whitespace-nowrap">
+              {activeTeams.filter((t) => t.votedFor !== null && t.votedFor !== undefined).length} / {activeTeams.length} tables voted
+            </span>
+            <button
+              type="button"
+              onClick={revealRoundResults}
+              className="bg-purple-600 hover:bg-purple-700 active:scale-95 text-white font-black text-xs uppercase tracking-wider px-5 py-2.5 rounded-xl transition shadow-md cursor-pointer whitespace-nowrap flex items-center gap-2"
+            >
+              <span>🕵️ Reveal Round {state.currentRound} Imposter &amp; Scores →</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ROUND REVEAL SUMMARY CARD (Shown when in reveal phase) */}
+      {isRevealPhase && currentRound && (
+        <div className="bg-gradient-to-r from-purple-50 via-amber-50/50 to-blue-50 border-2 border-purple-300 rounded-2xl p-6 shadow-sm space-y-5 animate-in fade-in duration-300">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-purple-200/60 pb-4">
+            <div className="flex items-center gap-3">
+              <span className="w-12 h-12 rounded-xl bg-purple-600 text-white text-2xl flex items-center justify-center shadow-xs">
+                🕵️
+              </span>
+              <div>
+                <span className="text-[11px] font-extrabold uppercase tracking-wider bg-purple-200 text-purple-900 px-2.5 py-0.5 rounded-full">
+                  Round {state.currentRound} Reveal
+                </span>
+                <h3 className="text-xl font-black text-gray-900 mt-1">
+                  {currentRound.winner === 'hunters'
+                    ? '🎉 Hunters Caught the Imposter!'
+                    : '🤫 The Imposter Escaped Undetected!'}
+                </h3>
+              </div>
+            </div>
+
+            {/* High score spotlight after this round */}
+            <div className="bg-white/80 border border-purple-200 rounded-xl px-4 py-2 text-right shadow-xs">
+              <p className="text-[10px] font-mono uppercase text-gray-500 font-bold">Round {state.currentRound} High Score</p>
+              <p className="text-lg font-black text-purple-900">
+                {currentRound.highestScoreAfterRound ?? 0} pts
+                {currentRound.topTeamIdsAfterRound && currentRound.topTeamIdsAfterRound.length > 0 && (
+                  <span className="text-xs font-semibold text-purple-600 ml-1.5">
+                    (Table {currentRound.topTeamIdsAfterRound.join(', ')})
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+
+          {/* Imposter, Word, Hint & Winner Breakdown Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Imposter Identity */}
+            <div className="bg-white border border-red-200 rounded-xl p-4 shadow-xs">
+              <p className="text-[10px] font-mono uppercase font-bold text-red-600 tracking-wider">Imposter Table</p>
+              <p className="text-2xl font-black text-red-600 mt-1">
+                Table {currentRound.imposterTeamId}
+              </p>
+              <p className="text-xs text-gray-500 mt-1">
+                {currentRound.winner === 'imposters' ? 'Surviving Bonus: +3 points' : 'Eliminated by Hunters'}
+              </p>
+            </div>
+
+            {/* Secret Word & Hint */}
+            <div className="bg-white border border-blue-200 rounded-xl p-4 shadow-xs">
+              <p className="text-[10px] font-mono uppercase font-bold text-blue-600 tracking-wider">Secret Word &amp; Hint</p>
+              <p className="font-mono text-xl font-black text-blue-900 mt-1">
+                {currentRound.word}
+              </p>
+              <p className="text-xs text-gray-500 italic mt-1">
+                &quot;{currentRound.hint}&quot;
+              </p>
+            </div>
+
+            {/* First Correct Hunter Vote */}
+            <div className="bg-white border border-amber-200 rounded-xl p-4 shadow-xs">
+              <p className="text-[10px] font-mono uppercase font-bold text-amber-700 tracking-wider">Fastest Correct Hunter</p>
+              {currentRound.firstCorrectTeamId ? (
+                <>
+                  <p className="text-2xl font-black text-amber-700 mt-1">
+                    Table {currentRound.firstCorrectTeamId}
+                  </p>
+                  <p className="text-xs text-gray-500 mt-1">
+                    ⚡ First to vote correctly (+2 pts bonus)
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-lg font-bold text-gray-400 mt-1">None</p>
+                  <p className="text-xs text-gray-400 mt-1">No hunter correctly identified the imposter</p>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Points Awarded This Round */}
+          {currentRound.roundScoresAwarded && Object.keys(currentRound.roundScoresAwarded).length > 0 && (
+            <div className="bg-white/80 border border-purple-100 rounded-xl p-3.5 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-gray-700 mr-2">Points Awarded:</span>
+              {Object.entries(currentRound.roundScoresAwarded).map(([tId, pts]) => (
+                <span
+                  key={tId}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-purple-100 text-purple-900 border border-purple-200"
+                >
+                  Table {tId}: <span className="text-emerald-700">+{pts} pts</span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ALL COMPLETED ROUNDS SUMMARY TABLE (PER-ROUND BREAKDOWN BEFORE FINAL REVEAL) */}
+      {state.rounds.some((r) => r.isRevealed) && (
+        <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-gray-900">Per-Round Summary: Imposter, Winner &amp; High Score</h3>
+              <p className="text-xs text-gray-400">
+                Full breakdown of secret words, imposters, outcomes, and tournament high scores per round.
+              </p>
+            </div>
+            <span className="text-xs font-mono font-bold bg-purple-100 text-purple-800 px-3 py-1 rounded-full">
+              {state.rounds.filter((r) => r.isRevealed).length} of {state.totalRounds} Rounds Played
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-gray-200 text-gray-400 uppercase text-[10px] tracking-wider">
+                  <th className="py-2.5 px-3">Round</th>
+                  <th className="py-2.5 px-3">Word &amp; Hint</th>
+                  <th className="py-2.5 px-3">Imposter Table</th>
+                  <th className="py-2.5 px-3">Round Winner</th>
+                  <th className="py-2.5 px-3">Fastest Hunter</th>
+                  <th className="py-2.5 px-3 text-right">Round High Score</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {state.rounds
+                  .filter((r) => r.isRevealed)
+                  .map((r) => (
+                    <tr key={r.number} className="hover:bg-gray-50/60">
+                      <td className="py-2.5 px-3 font-black text-gray-900">
+                        Round {r.number}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="font-mono font-bold text-purple-800 bg-purple-50 px-2 py-0.5 rounded">
+                          {r.word}
+                        </span>
+                        <span className="block text-[11px] text-gray-400 italic mt-0.5">&quot;{r.hint}&quot;</span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className="font-bold text-red-700 bg-red-50 border border-red-200 px-2.5 py-1 rounded-full inline-flex items-center gap-1">
+                          🕵️ Table {r.imposterTeamId}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {r.winner === 'hunters' ? (
+                          <span className="text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded">
+                            🎯 Caught by Hunters
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded">
+                            🤫 Imposter Survived (+3 pts)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        {r.firstCorrectTeamId ? (
+                          <span className="font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded">
+                            ⚡ Table {r.firstCorrectTeamId}
+                          </span>
+                        ) : (
+                          <span className="text-gray-400 italic">None</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <span className="font-mono font-black text-purple-700 bg-purple-50 px-2.5 py-1 rounded-lg">
+                          {r.highestScoreAfterRound ?? 0} pts
+                          {r.topTeamIdsAfterRound && r.topTeamIdsAfterRound.length > 0 && (
+                            <span className="text-[10px] text-gray-500 font-normal ml-1">
+                              (T{r.topTeamIdsAfterRound.join(', ')})
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -1397,7 +1600,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
       <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs space-y-4">
         <h3 className="text-sm font-bold text-gray-900">Advance Game State</h3>
         <p className="text-xs text-gray-400">
-          After teams submit answers or discussion concludes, advance to the next round or reveal the winner.
+          After reviewing round results and imposter reveals, advance to the next round or reveal the final winners.
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
@@ -1449,9 +1652,9 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
           {/* Action 2: Reveal the Winner */}
           <div className="border border-amber-200 rounded-xl p-4 bg-amber-50/40 flex flex-col justify-between">
             <div>
-              <p className="font-bold text-sm text-amber-950">Reveal the Winner &amp; End Game</p>
+              <p className="font-bold text-sm text-amber-950">Reveal Final Winner &amp; End Game</p>
               <p className="text-xs text-amber-700 mt-1">
-                Calculate votes, reveal who the imposter was, and display final prize winners.
+                End the tournament, reveal the final overall leaderboard, and unlock the prize spin wheel.
               </p>
             </div>
             <div className="pt-4">
@@ -1465,7 +1668,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                     }}
                     className="flex-1 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold py-2 rounded-lg cursor-pointer"
                   >
-                    Confirm &amp; Reveal Winner 🏆
+                    Confirm Final Winner 🏆
                   </button>
                   <button
                     type="button"
@@ -1484,7 +1687,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                   }}
                   className="w-full bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold py-2.5 rounded-lg transition cursor-pointer shadow-xs"
                 >
-                  Reveal the Winner 🏆
+                  Reveal Final Winner 🏆
                 </button>
               )}
             </div>
@@ -1501,7 +1704,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                 🏆
               </span>
               <div>
-                <p className="text-base font-bold text-gray-900">Final Results &amp; Winner</p>
+                <p className="text-base font-bold text-gray-900">Final Tournament Results &amp; Winner</p>
                 <p className="text-xs text-amber-800">
                   Game completed. Tabs 1 to 3 are now unlocked again.
                 </p>
@@ -1510,7 +1713,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
           </div>
 
           <div className="p-5 divide-y divide-gray-100">
-            {state.teams
+            {activeTeams
               .slice()
               .sort((a, b) => b.score - a.score)
               .map((t, idx) => (

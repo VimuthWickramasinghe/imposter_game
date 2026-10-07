@@ -6,12 +6,25 @@
 param(
     [string]$ProjectId = "",
     [string]$Region = "us-central1",
-    [string]$ServiceName = "imposter-game"
+    [string]$ServiceName = "imposter-game",
+    [switch]$SkipPrompts
 )
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "   Deploy Imposter Game to Google Cloud Run with Secrets  " -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
+
+# Parse local .env if available
+$envMap = @{}
+if (Test-Path ".env") {
+    Get-Content ".env" | ForEach-Object {
+        $line = $_.Trim()
+        if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
+            $parts = $line.Split("=", 2)
+            $envMap[$parts[0].Trim()] = $parts[1].Trim()
+        }
+    }
+}
 
 # 1. Verify gcloud CLI
 if (-not (Get-Command gcloud -ErrorAction SilentlyContinue)) {
@@ -39,38 +52,31 @@ gcloud config set project $ProjectId
 Write-Host "[INFO] Project set to '$ProjectId'." -ForegroundColor Green
 
 # 3. Enable Required Google Cloud APIs
-Write-Host "`n[STEP 1/5] Enabling required Google Cloud APIs (Cloud Run, Secret Manager, Cloud Build)..." -ForegroundColor Yellow
-gcloud services enable run.googleapis.com secretmanager.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
+Write-Host "`n[STEP 1/5] Enabling required Google Cloud APIs (Cloud Run, Secret Manager, Cloud Build, Artifact Registry)..." -ForegroundColor Yellow
+gcloud services enable run.googleapis.com secretmanager.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com --project=$ProjectId
 
 # 4. Helper Function to Create or Update a Secret in Secret Manager
 function Set-GcpSecret {
     param(
         [string]$SecretName,
-        [string]$Description
+        [string]$Description,
+        [string]$DefaultValue = ""
     )
     
     $secretExists = gcloud secrets describe $SecretName --project=$ProjectId 2>$null
     if ($LASTEXITCODE -eq 0) {
         Write-Host "  Secret '$SecretName' already exists in Secret Manager." -ForegroundColor Gray
-        $update = Read-Host "  Do you want to update the value for '$SecretName'? (y/N)"
-        if ($update -eq 'y' -or $update -eq 'Y') {
-            $val = Read-Host "  Enter new value for $SecretName"
-            if (-not [string]::IsNullOrWhiteSpace($val)) {
-                $val | gcloud secrets versions add $SecretName --data-file=- --project=$ProjectId
-                Write-Host "  [OK] Updated secret '$SecretName'." -ForegroundColor Green
-            }
-        }
     } else {
         Write-Host "  Creating secret '$SecretName' ($Description)..." -ForegroundColor Cyan
-        $val = Read-Host "  Enter value for $SecretName"
-        if (-not [string]::IsNullOrWhiteSpace($val)) {
-            $val | gcloud secrets create $SecretName --data-file=- --replication-policy="automatic" --project=$ProjectId
-            Write-Host "  [OK] Created secret '$SecretName'." -ForegroundColor Green
-        } else {
-            # Create a placeholder if skipped
-            "placeholder" | gcloud secrets create $SecretName --data-file=- --replication-policy="automatic" --project=$ProjectId
-            Write-Host "  [WARN] Placeholder created for '$SecretName'. Remember to update it later." -ForegroundColor Yellow
+        $val = $DefaultValue
+        if ([string]::IsNullOrWhiteSpace($val) -and -not $SkipPrompts) {
+            $val = Read-Host "  Enter value for $SecretName (Default: '$DefaultValue')"
         }
+        if ([string]::IsNullOrWhiteSpace($val)) {
+            $val = if (-not [string]::IsNullOrWhiteSpace($DefaultValue)) { $DefaultValue } else { "placeholder" }
+        }
+        $val | gcloud secrets create $SecretName --data-file=- --replication-policy="automatic" --project=$ProjectId
+        Write-Host "  [OK] Created secret '$SecretName'." -ForegroundColor Green
     }
 }
 
@@ -78,36 +84,55 @@ Write-Host "`n[STEP 2/5] Configuring Google Cloud Secret Manager secrets..." -Fo
 Write-Host "These values will be stored securely and mounted directly into the Cloud Run container.`n"
 
 # Secret 1: LOGIN_URL (Printed on team slips)
-Set-GcpSecret -SecretName "LOGIN_URL" -Description "Game Portal URL printed on slips (e.g. https://your-domain.com)"
+$defaultLoginUrl = if ($envMap.ContainsKey("LOGIN_URL")) { $envMap["LOGIN_URL"] } else { "https://imposter.keyblocks.org" }
+Set-GcpSecret -SecretName "LOGIN_URL" -Description "Game Portal URL printed on slips" -DefaultValue $defaultLoginUrl
 
 # Secret 2: NEXT_PUBLIC_SUPABASE_URL
-Set-GcpSecret -SecretName "NEXT_PUBLIC_SUPABASE_URL" -Description "Supabase project URL (e.g. https://xyz.supabase.co)"
+$defaultSbUrl = if ($envMap.ContainsKey("NEXT_PUBLIC_SUPABASE_URL")) { $envMap["NEXT_PUBLIC_SUPABASE_URL"] } else { "https://sxujlnjzlkthjfeojjav.supabase.co" }
+Set-GcpSecret -SecretName "NEXT_PUBLIC_SUPABASE_URL" -Description "Supabase project URL" -DefaultValue $defaultSbUrl
 
 # Secret 3: NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-Set-GcpSecret -SecretName "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY" -Description "Supabase publishable key"
+$defaultSbKey = if ($envMap.ContainsKey("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY")) { $envMap["NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"] } else { "sb_publishable_47Y2OmG8krmos8SKxL7bqA_yawpNtfJ" }
+Set-GcpSecret -SecretName "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY" -Description "Supabase publishable key" -DefaultValue $defaultSbKey
 
-# 5. Grant Secret Manager Access to Cloud Run Service Account
-Write-Host "`n[STEP 3/5] Granting Cloud Run service account permissions to read secrets..." -ForegroundColor Yellow
+# 5. Grant Permissions to Cloud Run / Build Service Account
+Write-Host "`n[STEP 3/5] Granting service account permissions to read secrets, storage, and build artifacts..." -ForegroundColor Yellow
 $projectNumber = (gcloud projects describe $ProjectId --format="value(projectNumber)").Trim()
 $computeServiceAccount = "$projectNumber-compute@developer.gserviceaccount.com"
 
-Write-Host "  Granting 'roles/secretmanager.secretAccessor' to $computeServiceAccount..." -ForegroundColor Gray
-gcloud projects add-iam-policy-binding $ProjectId `
-    --member="serviceAccount:$computeServiceAccount" `
-    --role="roles/secretmanager.secretAccessor" `
-    --condition=None 2>$null
+Write-Host "  Granting required roles to $computeServiceAccount..." -ForegroundColor Gray
+$rolesToGrant = @(
+    "roles/secretmanager.secretAccessor",
+    "roles/storage.admin",
+    "roles/logging.logWriter",
+    "roles/artifactregistry.writer"
+)
+foreach ($r in $rolesToGrant) {
+    gcloud projects add-iam-policy-binding $ProjectId `
+        --member="serviceAccount:$computeServiceAccount" `
+        --role=$r `
+        --condition=None 2>$null | Out-Null
+}
 
-# 6. Deploy Container to Cloud Run
+# 6. Deploy Container to Cloud Run (Configured for 200+ Concurrent Participants)
 Write-Host "`n[STEP 4/5] Building and Deploying to Google Cloud Run..." -ForegroundColor Yellow
-Write-Host "  This compiles the Next.js container using Cloud Build and mounts Secret Manager secrets." -ForegroundColor Gray
+Write-Host "  Configuration: 2 vCPU, 2 GiB RAM, Min 2 Warm Instances (Zero Cold Starts), Concurrency 100 (handles 200-1000 users effortlessly)" -ForegroundColor Gray
 
 gcloud run deploy $ServiceName `
     --source . `
     --region $Region `
     --platform managed `
     --allow-unauthenticated `
+    --cpu=2 `
+    --memory=2Gi `
+    --concurrency=100 `
+    --min-instances=2 `
+    --max-instances=10 `
+    --timeout=300s `
+    --session-affinity `
     --set-secrets="LOGIN_URL=LOGIN_URL:latest,NEXT_PUBLIC_LOGIN_URL=LOGIN_URL:latest,NEXT_PUBLIC_SUPABASE_URL=NEXT_PUBLIC_SUPABASE_URL:latest,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:latest" `
-    --project=$ProjectId
+    --project=$ProjectId `
+    --quiet
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "`n[ERROR] Cloud Run deployment failed. Check the error output above." -ForegroundColor Red

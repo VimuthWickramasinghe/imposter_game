@@ -17,6 +17,14 @@ COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 
+ARG NEXT_PUBLIC_SUPABASE_URL=https://sxujlnjzlkthjfeojjav.supabase.co
+ARG NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_47Y2OmG8krmos8SKxL7bqA_yawpNtfJ
+ARG NEXT_PUBLIC_LOGIN_URL=https://imposter.keyblocks.org
+
+ENV NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL
+ENV NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+ENV NEXT_PUBLIC_LOGIN_URL=$NEXT_PUBLIC_LOGIN_URL
+
 RUN npm run build
 
 # ─── Stage 3: Runner ─────────────────────────────────────────────────────────

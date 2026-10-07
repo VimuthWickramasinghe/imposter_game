@@ -354,9 +354,12 @@ CREATE TABLE IF NOT EXISTS team_submissions (
   collection_number INT NOT NULL DEFAULT 1,
   team_number INT NOT NULL,
   answer TEXT NOT NULL,
-  time_formatted VARCHAR(20),
+  time_formatted VARCHAR(50),
   submitted_at TIMESTAMPTZ DEFAULT now()
 );
+
+-- In case team_submissions was created without collection_number:
+ALTER TABLE team_submissions ADD COLUMN IF NOT EXISTS collection_number INT DEFAULT 1;
 
 -- 4. Enable Row Level Security (RLS)
 ALTER TABLE game_teams ENABLE ROW LEVEL SECURITY;
@@ -386,8 +389,19 @@ CREATE POLICY "Allow public access team_submissions"
   WITH CHECK (true);
 `;
 
+export interface DbSubmissionRow {
+  id?: string;
+  round_number: number;
+  collection_number?: number;
+  team_number: number;
+  answer: string;
+  time_formatted?: string | null;
+  submitted_at?: string;
+}
+
 /**
- * Save team clue submission to Supabase database (optional sync)
+ * Save team clue submission to Supabase database.
+ * Supports schema with or without collection_number column via graceful fallback.
  */
 export async function saveTeamSubmissionToDatabase(submission: {
   teamNumber: number;
@@ -395,27 +409,145 @@ export async function saveTeamSubmissionToDatabase(submission: {
   collectionNumber: number;
   answer: string;
   timeFormatted: string;
+  pairedWithTeam?: number | null;
 }): Promise<{ success: boolean; message: string }> {
   if (!supabase || !isSupabaseConfigured) {
     return { success: false, message: 'Supabase credentials not configured.' };
   }
 
   try {
-    const record = {
+    const primaryRecord: Record<string, unknown> = {
       team_number: submission.teamNumber,
       round_number: submission.roundNumber,
       collection_number: submission.collectionNumber,
-      answer: submission.answer,
+      answer: submission.answer.trim().toUpperCase(),
       time_formatted: submission.timeFormatted,
     };
+    if (submission.pairedWithTeam !== undefined) {
+      primaryRecord.paired_with_team = submission.pairedWithTeam;
+    }
 
-    const { error } = await supabase.from('team_submissions').insert([record]);
-    if (error) throw new Error(error.message);
+    // 1. Try primary insert with collection_number
+    const { error: insErr } = await supabase.from('team_submissions').insert([primaryRecord]);
 
-    return { success: true, message: 'Submission saved to Supabase!' };
+    if (!insErr) {
+      return { success: true, message: 'Submission saved to Supabase!' };
+    }
+
+    // 2. Fallback if collection_number column is missing in schema (PGRST204)
+    if (insErr.code === 'PGRST204' || insErr.message?.includes('collection_number')) {
+      const fallbackRecord: Record<string, unknown> = {
+        team_number: submission.teamNumber,
+        round_number: submission.roundNumber,
+        answer: submission.answer.trim().toUpperCase(),
+        time_formatted: `[C${submission.collectionNumber}] ${submission.timeFormatted}`,
+      };
+      if (submission.pairedWithTeam !== undefined) {
+        fallbackRecord.paired_with_team = submission.pairedWithTeam;
+      }
+
+      const { error: fallbackErr } = await supabase.from('team_submissions').insert([fallbackRecord]);
+      if (fallbackErr) {
+        throw new Error(fallbackErr.message);
+      }
+      return { success: true, message: 'Submission saved to Supabase (compatible mode)!' };
+    }
+
+    throw new Error(insErr.message);
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : 'Unknown error';
+    console.error('Failed to save submission to Supabase:', errorMsg);
     return { success: false, message: `Submission save error: ${errorMsg}` };
+  }
+}
+
+/**
+ * Load all team clue submissions from Supabase database.
+ */
+export async function loadSubmissionsFromDatabase(): Promise<{
+  success: boolean;
+  data: {
+    teamNumber: number;
+    roundNumber: number;
+    collectionNumber: number;
+    answer: string;
+    submittedAt: number;
+    timeFormatted: string;
+  }[];
+  message?: string;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { success: false, data: [], message: 'Supabase credentials not configured.' };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('team_submissions')
+      .select('*')
+      .order('submitted_at', { ascending: true });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    if (!data || data.length === 0) {
+      return { success: true, data: [] };
+    }
+
+    const parsed = (data as DbSubmissionRow[]).map((row) => {
+      // Determine collection number from column or prefix in time_formatted
+      let colNum = row.collection_number;
+      let cleanTime = row.time_formatted || '';
+
+      if (!colNum) {
+        const match = cleanTime.match(/^\[C(\d+)\]\s*(.*)$/);
+        if (match) {
+          colNum = parseInt(match[1], 10);
+          cleanTime = match[2];
+        } else {
+          colNum = 1;
+        }
+      }
+
+      return {
+        teamNumber: row.team_number,
+        roundNumber: row.round_number || 1,
+        collectionNumber: colNum,
+        answer: row.answer || '',
+        submittedAt: row.submitted_at ? new Date(row.submitted_at).getTime() : Date.now(),
+        timeFormatted: cleanTime,
+      };
+    });
+
+    return { success: true, data: parsed };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Unknown error';
+    return { success: false, data: [], message: `Load submissions error: ${errorMsg}` };
+  }
+}
+
+/**
+ * Empty all records from team_submissions in Supabase database.
+ */
+export async function clearAllSubmissionsFromDatabase(): Promise<{ success: boolean; message: string }> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { success: false, message: 'Supabase credentials not configured.' };
+  }
+
+  try {
+    const { error } = await supabase
+      .from('team_submissions')
+      .delete()
+      .gte('round_number', 0);
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    return { success: true, message: 'All submissions cleared from Supabase.' };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Unknown error';
+    return { success: false, message: `Error clearing submissions: ${errorMsg}` };
   }
 }
 

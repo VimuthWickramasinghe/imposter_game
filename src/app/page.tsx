@@ -44,14 +44,16 @@ export default function Home() {
         }
     }, []);
 
-    // Pre-load latest teams from database on page load so mobile validation is instantaneous
+    // Pre-load latest teams from database on page load so mobile validation is instantaneous (only before game starts)
     useEffect(() => {
-        loadTeamsFromDatabase().then((res) => {
-            if (res.success && res.data.length > 0) {
-                setGeneratedTeams(res.data);
-            }
-        });
-    }, [setGeneratedTeams]);
+        if (!state.isGameRunning && state.currentRound === 0 && state.generatedTeams.length <= 4) {
+            loadTeamsFromDatabase().then((res) => {
+                if (res.success && res.data.length > 0) {
+                    setGeneratedTeams(res.data);
+                }
+            });
+        }
+    }, [state.isGameRunning, state.currentRound, state.generatedTeams.length, setGeneratedTeams]);
 
     const handleOpenJoinModal = (e?: React.MouseEvent) => {
         if (e) {
@@ -88,12 +90,6 @@ export default function Home() {
         }
         setMessage("");
 
-        // BLOCK joining if the game has already started
-        if (isGameStarted) {
-            setMessage("⚠️ The game has already started. Joining is closed for this session.");
-            return;
-        }
-
         const code = teamCode.trim().toUpperCase();
         const number = Number(teamNumber);
         if (!Number.isInteger(number) || number < 1) {
@@ -103,6 +99,15 @@ export default function Home() {
         if (!/^[A-Z]{4}$/.test(code)) {
             setMessage("Please enter the 4-letter code (A-Z) from your slip.");
             return;
+        }
+
+        // If the game has already started, only allow joining if the team was NOT eliminated!
+        if (isGameStarted) {
+            const activeTeamIds = state.teams.map((t) => t.id);
+            if (!activeTeamIds.includes(number)) {
+                setMessage(`⚠️ Table ${number} was eliminated because no players checked in before the game started. You cannot join this table.`);
+                return;
+            }
         }
 
         setIsVerifying(true);
@@ -122,7 +127,9 @@ export default function Home() {
             try {
                 const dbRes = await loadTeamsFromDatabase();
                 if (dbRes.success && dbRes.data.length > 0) {
-                    setGeneratedTeams(dbRes.data);
+                    if (!state.isGameRunning && state.currentRound === 0) {
+                        setGeneratedTeams(dbRes.data);
+                    }
                     const dbTeam = dbRes.data.find((t) => t.teamNumber === number);
                     if (dbTeam && dbTeam.teamCode.toUpperCase() === code) {
                         isValid = true;
