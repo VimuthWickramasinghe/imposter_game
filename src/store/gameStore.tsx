@@ -323,6 +323,24 @@ export function isLocalAdminSession(): boolean {
   }
 }
 
+export function isDisplaySession(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname.startsWith('/display');
+}
+
+export function isLocalAdminOrDisplaySession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      sessionStorage.getItem('imposter_admin_logged_in') === 'true' ||
+      window.location.pathname.startsWith('/admin') ||
+      window.location.pathname.startsWith('/display')
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Ensures eliminated teams never reappear once a game is in progress.
  * If the game is running or past round 0, filters teams to only those that qualified.
@@ -351,8 +369,8 @@ function sanitizeGameState(s: GameState): GameState {
 function getInitialState(): GameState {
   if (typeof window !== 'undefined') {
     try {
-      // ONLY the admin panel is permitted to restore previous game sessions from localStorage
-      if (isLocalAdminSession()) {
+      // Both admin panel and projector display are allowed to restore authoritative session from localStorage
+      if (isLocalAdminOrDisplaySession()) {
         const saved = localStorage.getItem(STORAGE_KEY);
         if (saved) {
           const parsed = JSON.parse(saved);
@@ -367,13 +385,13 @@ function getInitialState(): GameState {
               phase: isActivelyRunning ? (parsed.phase || 'discussion') : 'setup',
               currentRound: isActivelyRunning ? (parsed.currentRound || 1) : 0,
               timerIsRunning: false,
-              isAdminLoggedIn: true,
+              isAdminLoggedIn: isLocalAdminSession(),
             });
           }
         }
       } else {
-        // Non-admin devices (mobile participants, landing page, display screen):
-        // Always start with clean default state! Purge any stale game state so refreshes never start a game.
+        // Non-admin mobile participants on / or /participants:
+        // Always start with clean default state! Purge any stale game state so refreshes never start a game prematurely.
         try {
           localStorage.removeItem(STORAGE_KEY);
         } catch {}
@@ -504,22 +522,29 @@ export function GameProvider({ children }: { children: ReactNode }) {
           return current;
         }
 
-        // Ignore strictly older versions
-        if (incomingVer < currentVer) {
-          return current;
+        // Merge participants intelligently so incoming state never erases known participants with an empty list
+        let mergedParticipants = current.participants || [];
+        if (incState.participants && incState.participants.length > 0) {
+          const existingIds = new Set(mergedParticipants.map((p) => p.id));
+          const existingDevs = new Set(mergedParticipants.map((p) => p.deviceId).filter(Boolean));
+          const toAdd = incState.participants.filter(
+            (p) => !existingIds.has(p.id) && (!p.deviceId || !existingDevs.has(p.deviceId))
+          );
+          mergedParticipants = [...mergedParticipants, ...toAdd];
         }
 
         const merged = sanitizeGameState({
           ...current,
           ...(incState as GameState),
+          participants: mergedParticipants,
           // CRITICAL: Preserve local admin login status! Remote broadcasts must NEVER grant or revoke admin status.
           isAdminLoggedIn: current.isAdminLoggedIn,
           stateVersion: Math.max(incomingVer, currentVer),
           updatedAt: incState.updatedAt || Date.now(),
         });
 
-        // Only save to localStorage if this client is Admin (to prevent participants from persisting stale games)
-        if (typeof window !== 'undefined' && isLocalAdminSession()) {
+        // Save to localStorage for both Admin and Display clients
+        if (typeof window !== 'undefined' && isLocalAdminOrDisplaySession()) {
           try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
           } catch {}
@@ -636,6 +661,20 @@ export function GameProvider({ children }: { children: ReactNode }) {
               payload: next,
             });
           }
+          saveGameStateToDatabase({
+            stateVersion: next.stateVersion,
+            phase: next.phase,
+            currentRound: next.currentRound,
+            currentCollection: next.currentCollection,
+            timerDuration: next.timerDuration,
+            timerEndTime: next.timerEndTime,
+            timerIsRunning: next.timerIsRunning,
+            stateJson: next,
+          }).catch(() => {});
+        } else if (isDisplaySession()) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+          } catch {}
         }
         return next;
       });
@@ -893,7 +932,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
               ...current,
               participants: [...current.participants, ...toAdd],
             };
-            if (isLocalAdminSession()) {
+            if (isLocalAdminOrDisplaySession()) {
               try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
             }
             return next;
@@ -903,7 +942,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
       // Periodic participant sync from Supabase database during lobby / setup phase
       const pollInterval = setInterval(() => {
-        if (typeof window === 'undefined' || !isLocalAdminSession()) return;
+        if (typeof window === 'undefined' || !isLocalAdminOrDisplaySession()) return;
         loadParticipantsFromDatabase().then((res) => {
           if (res.success && res.data) {
             setStateInternal((current) => {
@@ -915,12 +954,14 @@ export function GameProvider({ children }: { children: ReactNode }) {
                 ...current,
                 participants: [...current.participants, ...toAdd],
               };
-              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+              if (isLocalAdminOrDisplaySession()) {
+                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+              }
               return next;
             });
           }
         });
-      }, 4000);
+      }, 3000);
 
       // Load votes from Supabase database
       loadVotesFromDatabase().then((res) => {
