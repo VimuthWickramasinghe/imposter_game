@@ -1,140 +1,129 @@
 #!/usr/bin/env bash
-# ==============================================================================
-# Google Cloud Run Deployment Script (Bash for Cloud Shell / Linux / macOS)
-# Imposter Game - With Google Cloud Secret Manager Integration
-# ==============================================================================
-
+# Usage: bash deploy-gcp.sh [PROJECT_ID] [REGION] [SERVICE_NAME] [RUNTIME_SA] [BUILD_SA]
+# Run only between games. This script never grants IAM roles automatically.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
 PROJECT_ID="${1:-}"
 REGION="${2:-us-central1}"
 SERVICE_NAME="${3:-imposter-game}"
+RUNTIME_SA="${4:-${RUNTIME_SERVICE_ACCOUNT:-}}"
+BUILD_SA="${5:-${BUILD_SERVICE_ACCOUNT:-}}"
+STAGE="preflight"
+trap 'echo "[ERROR] Deployment stopped during $STAGE. Fix the error above before retrying." >&2' ERR
+fail() { echo "[ERROR] $*" >&2; exit 1; }
+command -v gcloud >/dev/null || fail "Install the Google Cloud CLI and run gcloud auth login."
+command -v curl >/dev/null || fail "curl is required to verify the deployed service."
+[[ -f Dockerfile && -f package-lock.json ]] || fail "Run the checked-in deployment script from this project."
 
-echo -e "\033[1;36m==========================================================\033[0m"
-echo -e "\033[1;36m   Deploy Imposter Game to Google Cloud Run with Secrets  \033[0m"
-echo -e "\033[1;36m==========================================================\033[0m"
-
-# 1. Verify gcloud CLI
-if ! command -v gcloud &> /dev/null; then
-    echo -e "\033[1;31m[ERROR] Google Cloud SDK ('gcloud') is not installed.\033[0m"
-    echo "Install gcloud from https://cloud.google.com/sdk/docs/install and run 'gcloud auth login'."
-    exit 1
+if [[ -z "$PROJECT_ID" ]]; then
+    PROJECT_ID="$(gcloud config get-value project)"
+    [[ -n "$PROJECT_ID" && "$PROJECT_ID" != '(unset)' ]] || fail "Pass your Google Cloud project ID as the first argument."
 fi
+[[ "$SERVICE_NAME" =~ ^[a-z]([a-z0-9-]*[a-z0-9])?$ && ${#SERVICE_NAME} -le 49 ]] || fail "Use a valid Cloud Run service name (1–49 lowercase letters, numbers, hyphens)."
+echo "Deploying $SERVICE_NAME in $PROJECT_ID / $REGION from $SCRIPT_DIR"
+echo "Apply the Supabase schema/migration first. Deploy between games; do not rotate SESSION_SECRET during an event."
 
-# 2. Set / Validate Project ID
-if [ -z "$PROJECT_ID" ]; then
-    CURRENT_PROJECT=$(gcloud config get-value project 2>/dev/null || true)
-    if [ -n "$CURRENT_PROJECT" ] && [ "$CURRENT_PROJECT" != "(unset)" ]; then
-        PROJECT_ID="$CURRENT_PROJECT"
-        echo -e "\033[1;32m[INFO] Using active GCP Project: $PROJECT_ID\033[0m"
-    else
-        read -p "Enter your Google Cloud Project ID: " PROJECT_ID
-        if [ -z "$PROJECT_ID" ]; then
-            echo -e "\033[1;31m[ERROR] Project ID is required.\033[0m"
-            exit 1
-        fi
-    fi
+STAGE="API setup"
+gcloud services enable run.googleapis.com secretmanager.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com --project="$PROJECT_ID" --quiet
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+[[ "$PROJECT_NUMBER" =~ ^[0-9]+$ ]] || fail "Could not determine the project number."
+if [[ -z "$RUNTIME_SA" ]]; then
+    RUNTIME_SA="$(gcloud run services list --region="$REGION" --platform=managed --project="$PROJECT_ID" --filter="metadata.name=$SERVICE_NAME" --format='value(spec.template.spec.serviceAccountName)')"
+    RUNTIME_SA="${RUNTIME_SA:-${PROJECT_NUMBER}-compute@developer.gserviceaccount.com}"
 fi
+if [[ -z "$BUILD_SA" ]]; then
+    BUILD_SA="$(gcloud builds get-default-service-account --region="$REGION" --project="$PROJECT_ID")"
+    BUILD_SA="${BUILD_SA##*/}"
+fi
+[[ "$RUNTIME_SA" == *@* && "$RUNTIME_SA" != *[[:space:]]* ]] || fail "Invalid runtime service account. Pass its email as argument 4."
+[[ "$BUILD_SA" == *@* && "$BUILD_SA" != *[[:space:]]* ]] || fail "Could not determine the build service account. Pass its email as argument 5."
+echo "Runtime service account: $RUNTIME_SA"
+echo "Build service account: $BUILD_SA"
 
-gcloud config set project "$PROJECT_ID"
-echo -e "\033[1;32m[INFO] Project set to '$PROJECT_ID'.\033[0m"
-
-# 3. Enable Required Google Cloud APIs
-echo -e "\n\033[1;33m[STEP 1/5] Enabling required APIs (Cloud Run, Secret Manager, Cloud Build)...\033[0m"
-gcloud services enable run.googleapis.com secretmanager.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
-
-# 4. Helper Function to Create or Update Secrets in Secret Manager
-set_secret() {
-    local secret_name="$1"
-    local description="$2"
-
-    if gcloud secrets describe "$secret_name" --project="$PROJECT_ID" &>/dev/null; then
-        echo "  Secret '$secret_name' already exists in Secret Manager."
-        read -p "  Do you want to update the value for '$secret_name'? (y/N): " update_ans
-        if [[ "$update_ans" =~ ^[Yy]$ ]]; then
-            read -r -s -p "  Enter new value for $secret_name: " secret_val
-            echo
-            if [ -n "$secret_val" ]; then
-                printf '%s' "$secret_val" | gcloud secrets versions add "$secret_name" --data-file=- --project="$PROJECT_ID"
-                echo -e "  \033[1;32m[OK] Updated secret '$secret_name'.\033[0m"
-            fi
-        fi
-    else
-        echo -e "  \033[1;36mCreating secret '$secret_name' ($description)...\033[0m"
-        read -r -s -p "  Enter value for $secret_name: " secret_val
-        echo
-        if [ -n "$secret_val" ]; then
-            printf '%s' "$secret_val" | gcloud secrets create "$secret_name" --data-file=- --replication-policy="automatic" --project="$PROJECT_ID"
-            echo -e "  \033[1;32m[OK] Created secret '$secret_name'.\033[0m"
-        else
-            echo "[ERROR] A value is required for '$secret_name'. No placeholder secret was created."
-            exit 1
-        fi
-    fi
+STAGE="service account and build IAM preflight"
+check_account() {
+    local disabled
+    disabled="$(gcloud iam service-accounts describe "$1" --project="$PROJECT_ID" --format='value(disabled)')"
+    [[ "$disabled" != 'True' && "$disabled" != 'true' ]] || fail "Service account $1 is disabled. Have your administrator re-enable it."
 }
+check_account "$RUNTIME_SA"
+# The legacy Cloud Build account is Google-managed and cannot be described via IAM.
+[[ "$BUILD_SA" =~ ^[0-9]+@cloudbuild\.gserviceaccount\.com$ ]] || check_account "$BUILD_SA"
+BUILD_ROLES="$(gcloud projects get-iam-policy "$PROJECT_ID" --flatten='bindings[].members' --filter="bindings.members=serviceAccount:$BUILD_SA" --format='value(bindings.role)')"
+if [[ "$BUILD_ROLES" != *'roles/run.builder'* && "$BUILD_ROLES" != *'roles/owner'* && "$BUILD_ROLES" != *'roles/editor'* && "$BUILD_ROLES" != *'roles/cloudbuild.builds.builder'* ]]; then
+    fail "Build service account needs roles/run.builder. Ask a project IAM administrator to run:
+gcloud projects add-iam-policy-binding '$PROJECT_ID' --member='serviceAccount:$BUILD_SA' --role='roles/run.builder'
+If your organization grants equivalent inherited/custom permissions, have the administrator add this explicit supported role for source deployment. Allow a few minutes for IAM propagation."
+fi
 
-echo -e "\n\033[1;33m[STEP 2/5] Configuring Google Cloud Secret Manager secrets...\033[0m"
-echo -e "These values will be stored securely and mounted directly into the Cloud Run container.\n"
+STAGE="Secret Manager setup"
+SECRET_NAMES="$(gcloud secrets list --project="$PROJECT_ID" --format='value(name)')"
+has_secret() {
+    local name
+    while IFS= read -r name; do [[ "${name##*/}" != "$1" ]] || return 0; done <<< "$SECRET_NAMES"
+    return 1
+}
+create_secret() {
+    local name="$1" value=''
+    if has_secret "$name"; then echo "Preserving existing $name."; return; fi
+    [[ -t 0 ]] || fail "Missing $name. Create it in Secret Manager before a noninteractive deployment."
+    read -r -s -p "Enter $name (input hidden): " value
+    echo
+    [[ -n "$value" ]] || fail "$name cannot be empty."
+    [[ "$name" != 'SESSION_SECRET' || ${#value} -ge 32 ]] || fail "SESSION_SECRET must contain at least 32 characters."
+    printf '%s' "$value" | gcloud secrets create "$name" --data-file=- --replication-policy=automatic --project="$PROJECT_ID" --quiet
+    SECRET_NAMES="${SECRET_NAMES}"$'\n'"$name"
+    unset value
+}
+for name in SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY ADMIN_PASSWORD SESSION_SECRET; do create_secret "$name"; done
+# No domain is assumed. Without LOGIN_URL the app uses the public request host.
+if ! has_secret LOGIN_URL && [[ -t 0 ]]; then
+    read -r -p 'Optional public player URL (https://your-domain, blank = deployed host): ' login_url
+    if [[ -n "$login_url" ]]; then
+        [[ "$login_url" =~ ^https?:// && ! "$login_url" =~ /admin/?$ ]] || fail "LOGIN_URL must be the public player URL, not /admin."
+        printf '%s' "$login_url" | gcloud secrets create LOGIN_URL --data-file=- --replication-policy=automatic --project="$PROJECT_ID" --quiet
+        SECRET_NAMES="${SECRET_NAMES}"$'\n''LOGIN_URL'
+    fi
+fi
+SECRET_MOUNTS=''
+for name in SUPABASE_URL SUPABASE_SERVICE_ROLE_KEY ADMIN_PASSWORD SESSION_SECRET LOGIN_URL; do
+    has_secret "$name" || continue
+    version="$(gcloud secrets versions list "$name" --project="$PROJECT_ID" --filter='state=ENABLED' --sort-by='~createTime' --limit=1 --format='value(name)')"
+    version="${version##*/}"
+    [[ "$version" =~ ^[0-9]+$ ]] || fail "$name has no enabled numeric secret version. Add/enable a version before deploying."
+    SECRET_MOUNTS="${SECRET_MOUNTS:+${SECRET_MOUNTS},}${name}=${name}:${version}"
+done
+echo 'Secrets are pinned to enabled numeric versions for this revision.'
+echo "Runtime identity needs roles/secretmanager.secretAccessor on each mounted secret. If deployment denies secret access, have an administrator run for each secret:"
+echo "gcloud secrets add-iam-policy-binding SECRET_NAME --project='$PROJECT_ID' --member='serviceAccount:$RUNTIME_SA' --role='roles/secretmanager.secretAccessor'"
 
-# Secret 1: LOGIN_URL (Printed on team slips)
-set_secret "LOGIN_URL" "Game Portal URL printed on slips (e.g. https://your-domain.com)"
-
-# Server-only credentials; these are never compiled into browser bundles.
-set_secret "SUPABASE_URL" "Supabase project URL"
-set_secret "SUPABASE_SERVICE_ROLE_KEY" "Server-only Supabase service role key"
-set_secret "ADMIN_PASSWORD" "Host sign-in password"
-set_secret "SESSION_SECRET" "Shared random signing secret (at least 32 characters)"
-
-# 5. Grant Secret Manager Access to Cloud Run Service Account
-echo -e "\n\033[1;33m[STEP 3/5] Granting Cloud Run service account permissions to read secrets...\033[0m"
-PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format="value(projectNumber)")
-COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
-
-echo "  Granting 'roles/secretmanager.secretAccessor' to $COMPUTE_SA..."
-gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-    --member="serviceAccount:$COMPUTE_SA" \
-    --role="roles/secretmanager.secretAccessor" \
-    --condition=None 2>/dev/null || true
-
-# The SQL migration must be applied before starting the updated service.
-echo "Apply supabase/migrations/202610070001_reliable_game_state.sql in Supabase before deploying."
-
-# 6. Deploy Container to Cloud Run
-echo -e "\n\033[1;33m[STEP 4/5] Building and Deploying to Google Cloud Run...\033[0m"
-echo "  This compiles the Next.js container using Cloud Build and mounts Secret Manager secrets."
-
+STAGE="Cloud Build / Cloud Run deployment"
 gcloud run deploy "$SERVICE_NAME" \
-    --source . \
+    --source "$SCRIPT_DIR" \
     --region "$REGION" \
     --platform managed \
+    --project "$PROJECT_ID" \
+    --service-account "$RUNTIME_SA" \
+    --build-service-account "projects/$PROJECT_ID/serviceAccounts/$BUILD_SA" \
+    --clear-base-image \
+    --command= --args= --port=8080 \
     --allow-unauthenticated \
-    --cpu=2 \
-    --memory=2Gi \
-    --concurrency=100 \
-    --min-instances=1 \
-    --max-instances=5 \
-    --timeout=60s \
-    --set-secrets="LOGIN_URL=LOGIN_URL:latest,SUPABASE_URL=SUPABASE_URL:latest,SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SERVICE_ROLE_KEY:latest,ADMIN_PASSWORD=ADMIN_PASSWORD:latest,SESSION_SECRET=SESSION_SECRET:latest" \
-    --project="$PROJECT_ID"
+    --cpu=2 --memory=2Gi --concurrency=100 \
+    --min-instances=1 --max-instances=5 --timeout=60s \
+    --set-secrets="$SECRET_MOUNTS" \
+    --remove-env-vars=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY,ADMIN_PASSWORD,SESSION_SECRET,LOGIN_URL,GAME_STORAGE,GAME_DATA_FILE,NEXT_PUBLIC_SUPABASE_URL,NEXT_PUBLIC_SUPABASE_ANON_KEY,NEXT_PUBLIC_LOGIN_URL \
+    --quiet
 
-# 7. Retrieve Deployed URL
-echo -e "\n\033[1;32m[STEP 5/5] Deployment Successful! 🎉\033[0m"
-SERVICE_URL=$(gcloud run services describe "$SERVICE_NAME" --platform managed --region "$REGION" --project="$PROJECT_ID" --format="value(status.url)")
-
-echo -e "\n\033[1;36m==========================================================\033[0m"
-echo -e "\033[1;32mService URL: $SERVICE_URL\033[0m"
-echo -e "\033[1;32mAdmin Panel: $SERVICE_URL/admin\033[0m"
-echo -e "\033[1;36m==========================================================\033[0m"
-
-CURRENT_LOGIN_SECRET=$(gcloud secrets versions access latest --secret="LOGIN_URL" --project="$PROJECT_ID" 2>/dev/null || true)
-if [ "$CURRENT_LOGIN_SECRET" = "placeholder" ] || [ -z "$CURRENT_LOGIN_SECRET" ] || [ "$CURRENT_LOGIN_SECRET" = "https://your-game-domain.com" ]; then
-    read -p "Would you like to set '$SERVICE_URL' as the LOGIN_URL for printed slips in Secret Manager? (Y/n): " update_slip_url
-    if [[ ! "$update_slip_url" =~ ^[Nn]$ ]]; then
-        printf '%s' "$SERVICE_URL" | gcloud secrets versions add LOGIN_URL --data-file=- --project="$PROJECT_ID"
-        echo -e "  \033[1;32m[OK] Updated LOGIN_URL secret to: $SERVICE_URL\033[0m"
-        echo -e "  \033[1;36m(Cloud Run will automatically print this URL on all generated team slips)\033[0m"
-    fi
-fi
-
-echo -e "\n\033[1;32mDone!\033[0m"
-
+STAGE="live readiness verification"
+SERVICE_URL="$(gcloud run services describe "$SERVICE_NAME" --platform=managed --region="$REGION" --project="$PROJECT_ID" --format='value(status.url)')"
+[[ "$SERVICE_URL" == https://* ]] || fail "Cloud Run did not return a public HTTPS service URL."
+health="$(curl --fail --silent --show-error --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 30 "$SERVICE_URL/api/health")"
+[[ "$health" =~ \"status\"[[:space:]]*:[[:space:]]*\"ready\" ]] || fail "/api/health did not report ready. Check the hosting troubleshooting guide and Cloud Run logs."
+game="$(curl --fail --silent --show-error --retry 3 --retry-delay 2 --connect-timeout 10 --max-time 30 "$SERVICE_URL/api/game?audience=display")"
+[[ "$game" =~ \"state\"[[:space:]]*: && "$game" =~ \"version\"[[:space:]]*: ]] || fail "The public game API did not return a game snapshot."
+echo "Deployment passed readiness checks: $SERVICE_URL"
+echo "Host: $SERVICE_URL/admin    Display: $SERVICE_URL/display"
+echo 'Changing a secret requires rerunning this script to deploy a new revision. Existing instances do not reload environment secrets.'
+echo 'Complete the phone, QR, clue, vote and recovery rehearsal before admitting students.'

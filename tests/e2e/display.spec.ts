@@ -24,14 +24,15 @@ async function noHorizontalOverflow(page: Page) {
   expect(sizes.content).toBeLessThanOrEqual(sizes.viewport);
 }
 
-test('90-player lobby fits a projector; custom domain QR enlarges and downloads', async ({ browser }) => {
+test('100-player lobby fits a projector; custom domain QR enlarges and downloads', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
   const page = await context.newPage();
   const state = initial(16);
-  state.participants = Array.from({ length: 90 }, (_, i) => ({ id: randomUUID(), teamNumber: i % 16 + 1, playerName: `Player ${i + 1}`, joinedAt: Date.now() }));
+  state.participants = Array.from({ length: 100 }, (_, i) => ({ id: randomUUID(), teamNumber: i % 16 + 1, playerName: `Player ${i + 1}`, joinedAt: Date.now() }));
   try {
     await mockDisplay(page, state);
     await expect(page.getByRole('heading', { name: 'Your table. Your team.' })).toBeVisible();
+    await expect(page.getByText('100 players checked in', { exact: true })).toBeVisible();
     await expect(page.getByRole('progressbar', { name: 'Tables checked in' })).toHaveAttribute('aria-valuenow', '16');
     const address = page.getByRole('link', { name: 'imposter.company.example', exact: true });
     await expect(address).toHaveAttribute('href', 'https://imposter.company.example');

@@ -2,10 +2,39 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GameClient } from '../src/lib/game-client';
 import { initial } from './fixtures';
+import { withRequestTimeout } from '../src/lib/request-timeout';
 
 function reply(state = initial(), version = 1, session: unknown = null) {
   return new Response(JSON.stringify({ version, state, session, serverTime: Date.now() }), { headers: { ETag: `"${version}"`, 'X-Server-Time': String(Date.now()) } });
 }
+test('polls and saved actions work without AbortSignal.timeout on older browsers', async () => {
+  const original = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout');
+  Object.defineProperty(AbortSignal, 'timeout', { configurable: true, value: undefined });
+  let gets = 0; let posts = 0;
+  const state = initial();
+  const client = new GameClient('admin', async (_input, init) => {
+    assert.ok(init?.signal instanceof AbortSignal);
+    if (init?.body) { posts++; return reply({ ...state, numTeams: 8 }, 2); }
+    gets++; return reply(state);
+  });
+  try {
+    await client.refresh(); await client.send({ type: 'setNumTeams', count: 8 });
+    assert.equal(gets, 1); assert.equal(posts, 1);
+    assert.equal(client.getSnapshot().ready, true); assert.equal(client.getSnapshot().connection, 'connected');
+    assert.equal(client.getSnapshot().state.numTeams, 8);
+  } finally {
+    if (original) Object.defineProperty(AbortSignal, 'timeout', original); else Reflect.deleteProperty(AbortSignal, 'timeout');
+  }
+});
+test('request timeout aborts a stalled operation and clears its timer after completion', async () => {
+  await assert.rejects(() => withRequestTimeout(signal => new Promise<void>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('Request aborted')), { once: true });
+  }), 5), /Request aborted/);
+  let completedSignal: AbortSignal | undefined;
+  const value = await withRequestTimeout(async signal => { completedSignal = signal; return 'saved'; }, 5);
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(value, 'saved'); assert.equal(completedSignal!.aborted, false);
+});
 test('offline refresh keeps the last table and resumes with current server state', async () => {
   const state = initial(); const session = { id: 'stable-id', teamNumber: 1, gameId: state.gameId };
   let offline = false;

@@ -10,6 +10,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:load": "tsx tests/load-test.ts",
+    "test:hosting": "tsx tests/hosting-smoke.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {

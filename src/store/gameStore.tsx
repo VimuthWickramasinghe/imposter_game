@@ -6,6 +6,7 @@ import { GameContext } from './gameContext';
 import { EMPTY_GAME_VIEW, getDeviceId, getGameClient, type PlayerSession } from '@/lib/game-client';
 import type { GameAction } from '@/lib/game-engine';
 import type { GameState, GeneratedTeam, RoundPlanItem } from '@/lib/game-model';
+import { withRequestTimeout } from '@/lib/request-timeout';
 export * from '@/lib/game-model';
 
 export interface GameContextType {
@@ -76,7 +77,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
     const round = () => ({ roundNumber: client.getSnapshot().state.currentRound });
     return {
       loginAdmin: async (username: string, password = '') => {
-        const response = await fetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }), signal: AbortSignal.timeout(10000) });
+        const response = await withRequestTimeout(signal => fetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }), signal }));
         if (!response.ok) return false;
         await client.refresh();
         if (!client.getSnapshot().state.isAdminLoggedIn) await client.refresh();

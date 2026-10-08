@@ -1,6 +1,6 @@
 # Code and reliability review — 7 October 2026
 
-The repository was cloned into the Imposter workspace from `VimuthWickramasinghe/imposter_game`, starting at commit `7a584df7e65fa86d96349f2dfaebcf1ef3a75912`. Changes are on the local `fix/session-reliability` branch. The reviewed areas include all application pages, shared state, database helpers and schema, PDF slips, runtime configuration, dependencies, Docker, and both deployment scripts.
+The repository was cloned into the Imposter workspace from `VimuthWickramasinghe/imposter_game`, starting at commit `7a584df7e65fa86d96349f2dfaebcf1ef3a75912`. The initial reliability changes were merged into GitHub main in PR #1. The reviewed areas include all application pages, shared state, database helpers and schema, PDF slips, runtime configuration, dependencies, Docker, and both deployment scripts.
 
 ## Findings addressed
 
@@ -53,3 +53,36 @@ The projector screen now includes a compact 90-participant / 16-table layout, a 
 Host controls now expose the shared timer, and the home page preserves one-click resume for a validated existing session. Incomplete future rounds are rejected before a game starts, and repeated starts preserve an already-running timer deadline. Role assignment and scoring are verified for every table count from two through sixteen and for one, three, or fifteen requested imposters, including clamping and first-correct bonuses. The confirmed rule is that the first correct hunter table wins the round; other correct hunters keep their ordinary point, and the first correct hunter receives the bonus. If no hunter votes correctly, the imposters survive and win.
 
 The repository gained an upstream commit while this review was in progress. Its device recognition, active-host tab selection and rejoin improvements are preserved in the authoritative implementation; project architecture notes are updated to describe the actual server-backed design.
+
+
+## Hosting and 100-participant follow-up — 8 October 2026
+
+This review starts from main at `6fef6a4`. It includes application sessions and actions, legacy imports, server configuration, Supabase schema/permissions, both deployment scripts, source upload exclusions, the standalone artifact, and event instructions.
+
+Additional findings addressed:
+
+- Existing Cloud Run literal credential/domain variables cannot be replaced directly with secret references. The installed gcloud SDK reproduces the type collision. Scripts now remove literals and install pinned secrets in the same new revision.
+- Existing command/argument overrides and a buildpack base-image setting can survive service updates and conflict with Docker's standalone entrypoint. Scripts explicitly reset them and use port 8080.
+- Bash and PowerShell could continue after setup failures or grant overly broad IAM. Every native gcloud failure stops deployment, build/runtime identities are explicit, and IAM is inspected with actionable correction instructions rather than granted automatically.
+- A domain was hardcoded in PowerShell, and an optional login URL could become a deployment requirement. Both scripts now preserve configured secrets and derive the public host when LOGIN_URL is absent.
+- Environment secrets referenced `latest`; rotations could mix signing values across new instances. Revisions now pin enabled numeric versions, and docs explain redeployment and event rotation restrictions.
+- Font downloads made builds depend on Google Fonts, and the landing page loaded another remote stylesheet. Licensed local Geist files remove those external dependencies.
+- Invalid legacy table/round rows could initialize unsupported state. Imports now validate codes, bounds and uniqueness, normalize codes, renumber sparse rounds, and report corrective instructions without altering source rows.
+- Browser use of AbortSignal.timeout could prevent polling and writes on older supported phones. A compatible AbortController helper now bounds requests and response-body reads.
+- There was no real database readiness endpoint. `/api/health` validates server settings and calls a service-role-only, read-only SQL function checking both tables, the runtime record, every required RPC and each write/read privilege. Incomplete setup returns safe HTTP 503 diagnostics without touching state. Apply the new hosting-readiness migration as well as the original reliability migration.
+- The host reveal label overstated the first-correct bonus; it now states +1 extra and two points total. Game scoring is unchanged.
+
+Verification on Node 22:
+
+- Lint, typecheck and all **80 regression tests** pass, including twelve isolated deployment-script regressions.
+- A production standalone build with Next 16.3.8's supported webpack compiler passes. This local environment denies Turbopack's compiler worker socket even after escalation; the default Turbopack build and Linux Docker build are verified separately in GitHub CI before merging.
+- The standalone hosting smoke test passes: read-only health before initialization, host sign-in, real HTTPS proxy headers and secure cookies, custom domain config/QR, all pages, compiled static/local fonts, public images, durable player join/resume, and safe misconfiguration responses without a crash loop.
+- The load test passes with **100 participants, 16 tables, two production app processes and 75 ms simulated database latency**. One hundred repeated logins retain exactly 100 players. It exercises 1,600 polls, 300 clues, dropped commit responses, instance restart, database outage, 100 concurrent voting attempts, score deduplication, a complete three-round game, history retention and reset invalidation.
+- Local p95 across 200 initial/repeated joins was **637 ms**; clue writes were **417 ms**. These fixture results are not Cloud Run/Supabase benchmarks.
+- All three Chromium browser flows pass, including mobile recovery/retries/reloads, PDF export, host controls, a 100-player projector, every phase, decoded domain QR, spotlighting and prize selection.
+- The current production dependency audit reports **zero vulnerabilities**.
+- Bash script syntax passes. PowerShell is reviewed and guarded by static regression checks; a Windows PowerShell execution has not been performed locally.
+
+A separate Linux AMD64 container CI job builds the real Dockerfile and runs `scripts/test-container.sh` with no database credentials. It verifies non-root startup on the Cloud Run port, safe readiness diagnostics, pages/static/fonts, public assets and QR export. Local Docker execution is unavailable because the daemon is not running. CI results are recorded with the release PR.
+
+Live cloud verification is still separate: the signed-in gcloud account cannot access the repository's configured `imposter-510904` project. No production resources, secrets or database rows were changed. The user requested deployment from a teammate's laptop rather than signing this workspace into Google Cloud. TEAMMATE_DEPLOYMENT.md is the release handoff; GCP_DEPLOY_GUIDE.md, HOSTING_TROUBLESHOOTING.md and EVENT_RUNBOOK.md cover deployment and the physical-phone rehearsal. Existing local results do not guarantee venue Wi-Fi or deployed service behavior.

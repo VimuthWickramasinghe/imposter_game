@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { NextRequest, NextResponse } from 'next/server';
 import type { Actor } from './game-engine';
+import { hostCredentials, signingSecret } from './runtime-config.server';
 
 export const ADMIN_COOKIE = 'imposter-host-v3';
 export const PLAYER_COOKIE = 'imposter-player-v3';
@@ -20,10 +21,7 @@ export function sameOrigin(request: NextRequest): boolean {
   try { return new URL(origin).origin === publicOrigin(request); } catch { return false; }
 }
 function secret(): string {
-  const value = process.env.SESSION_SECRET;
-  if (value && value.length >= 32) return value;
-  if (process.env.NODE_ENV === 'production') throw new Error('Set SESSION_SECRET to a random value of at least 32 characters.');
-  return 'local-development-session-secret-do-not-deploy';
+  return signingSecret();
 }
 function signature(payload: string): string { return createHmac('sha256', secret()).update(payload).digest('base64url'); }
 export function signSession(actor: Exclude<Actor, { role: 'public' }>): string {
@@ -58,9 +56,7 @@ export function setSession(response: NextResponse, actor: Exclude<Actor, { role:
   });
 }
 export function checkAdminCredentials(username: string, password: string): boolean {
-  const expectedUsername = process.env.ADMIN_USERNAME || 'admin';
-  const expectedPassword = process.env.ADMIN_PASSWORD || (process.env.NODE_ENV !== 'production' ? 'admin1234' : '');
-  if (!expectedPassword) throw new Error('ADMIN_PASSWORD must be configured on the server.');
+  const { username: expectedUsername, password: expectedPassword } = hostCredentials();
   const provided = Buffer.from(password);
   const expected = Buffer.from(expectedPassword);
   return username === expectedUsername && provided.length === expected.length && timingSafeEqual(provided, expected);
