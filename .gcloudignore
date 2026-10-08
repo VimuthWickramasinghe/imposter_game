@@ -1,0 +1,24 @@
+# Explicit source-upload exclusions; Docker still builds from Dockerfile.
+.gcloudignore
+.git
+.git/**
+.agents
+.codex
+.aws
+node_modules
+node_modules/**
+.next
+.next/**
+.env*
+.imposter-data
+.imposter-data/**
+test-results
+test-results/**
+playwright-report
+playwright-report/**
+coverage
+coverage/**
+*.log
+*.pem
+*.tsbuildinfo
+.DS_Store

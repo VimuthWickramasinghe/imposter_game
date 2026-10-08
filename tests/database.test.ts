@@ -37,23 +37,23 @@ class PgStorage implements StateStorage {
 }
 
 test('checked-in schema and host SQL modal are identical', async () => { assert.equal(SUPABASE_SQL_SCHEMA, await readFile('supabase_schema.sql', 'utf8')); });
-test('90 concurrent joins across two server repositories persist without lost players', async () => {
+test('100 concurrent joins across two server repositories persist without lost players', async () => {
   const db = await database();
   try {
     const storage = new PgStorage(db); const servers = [new GameRepository(storage), new GameRepository(storage)];
     const initial = await servers[0].read();
     await servers[0].execute(randomUUID(), initial.state.gameId, { type: 'setNumTeams', count: 16 }, host);
     const state = (await storage.read())!.state;
-    const joins = Array.from({ length: 90 }, (_, i) => {
+    const joins = Array.from({ length: 100 }, (_, i) => {
       const team = state.generatedTeams[i % 16];
       return servers[i % 2].execute(randomUUID(), state.gameId, { type: 'join', teamNumber: team.teamNumber, code: team.teamCode, deviceId: randomUUID() }, { role: 'public' });
     });
     await Promise.all(joins);
     const saved = (await storage.read())!;
-    assert.equal(saved.state.participants.length, 90);
-    assert.equal(new Set(saved.state.participants.map(p => p.id)).size, 90);
-    assert.equal((await servers[0].read(true)).state.participants.length, 90);
-    assert.equal((await new GameRepository(storage).read()).state.participants.length, 90);
+    assert.equal(saved.state.participants.length, 100);
+    assert.equal(new Set(saved.state.participants.map(p => p.id)).size, 100);
+    assert.equal((await servers[0].read(true)).state.participants.length, 100);
+    assert.equal((await new GameRepository(storage).read()).state.participants.length, 100);
   } finally { await db.close(); }
 });
 test('PostgreSQL rejects stale writes and deduplicates commands even after a process restart', async () => {
@@ -84,6 +84,7 @@ test('anonymous database clients cannot read secret state or invoke the write RP
     await assert.rejects(() => db.query("SELECT public.imposter_commit_game_state(0,NULL,$1,'public','test')", [randomUUID()]), /permission denied/);
     await assert.rejects(() => db.query("SELECT public.imposter_inspect_game_commands('[]'::jsonb)"), /permission denied/);
     await assert.rejects(() => db.query("SELECT public.imposter_commit_game_batch(0,'{}'::jsonb,'[]'::jsonb)"), /permission denied/);
+    await assert.rejects(() => db.query('SELECT public.imposter_game_readiness()'), /permission denied/);
     await assert.rejects(() => db.query('SELECT * FROM public.game_teams'), /permission denied/);
     await assert.rejects(() => db.query('SELECT * FROM public.round_plans'), /permission denied/);
     await db.exec('RESET ROLE');
@@ -98,8 +99,35 @@ test('rerunning the migration preserves the saved game and command receipts', as
     const initial = await repository.read();
     const saved = await repository.execute(randomUUID(), initial.state.gameId, { type: 'setNumTeams', count: 10 }, host);
     await db.exec(await readFile('supabase/migrations/202610070001_reliable_game_state.sql', 'utf8'));
+    await db.exec(await readFile('supabase/migrations/202610080001_hosting_readiness.sql', 'utf8'));
     const after = await new GameRepository(new PgStorage(db)).read();
     assert.equal(after.version, saved.version); assert.deepEqual(after.state, saved.state);
+  } finally { await db.close(); }
+});
+test('readiness is read-only and detects partial migrations, missing records and privileges', async () => {
+  const db = await database();
+  const readiness = async () => (await db.query<{ result: { ready: boolean; issues: string[] } }>('SELECT public.imposter_game_readiness() AS result')).rows[0].result;
+  try {
+    // An empty database is ready to initialize, but health must never initialize it.
+    await db.exec('SET ROLE service_role');
+    assert.deepEqual((await readiness()).issues, []);
+    assert.equal((await readiness()).ready, true);
+    assert.equal((await db.query<{ state: null }>('SELECT state FROM public.game_runtime')).rows[0].state, null);
+    assert.equal((await db.query('SELECT * FROM public.game_runtime_commands')).rows.length, 0);
+    await db.exec('RESET ROLE');
+    await db.exec('DROP FUNCTION public.imposter_commit_game_batch(bigint,jsonb,jsonb)');
+    assert.deepEqual((await readiness()).issues, ['MISSING_FUNCTION:imposter_commit_game_batch']);
+    await db.exec(await readFile('supabase_schema.sql', 'utf8'));
+    await db.exec('REVOKE EXECUTE ON FUNCTION public.imposter_commit_game_state(bigint,jsonb,uuid,text,text) FROM service_role');
+    assert.deepEqual((await readiness()).issues, ['MISSING_FUNCTION_PERMISSION:imposter_commit_game_state']);
+    await db.exec('GRANT EXECUTE ON FUNCTION public.imposter_commit_game_state(bigint,jsonb,uuid,text,text) TO service_role');
+    await db.exec('REVOKE UPDATE ON public.game_runtime_commands FROM service_role');
+    assert.deepEqual((await readiness()).issues, ['MISSING_TABLE_PERMISSION:game_runtime_commands']);
+    await db.exec('GRANT UPDATE ON public.game_runtime_commands TO service_role');
+    await db.exec("DELETE FROM public.game_runtime WHERE id='main'");
+    assert.deepEqual((await readiness()).issues, ['MISSING_OR_INVALID_RUNTIME_ROW']);
+    await db.exec('DROP TABLE public.game_runtime_commands');
+    assert.ok((await readiness()).issues.includes('MISSING_TABLE:game_runtime_commands'));
   } finally { await db.close(); }
 });
 test('local development persistence survives a server restart and repeated commands', async () => {

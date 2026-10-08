@@ -34,6 +34,7 @@ RUN addgroup --system --gid 1001 nodejs && \
 
 # Copy standalone build and static assets
 COPY --from=builder /app/public ./public
+COPY --from=builder /app/src/app/fonts/LICENSE.txt ./public/fonts/LICENSE.txt
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 
@@ -42,4 +43,3 @@ USER nextjs
 EXPOSE 8080
 
 CMD ["node", "server.js"]
-

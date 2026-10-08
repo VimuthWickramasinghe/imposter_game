@@ -1,5 +1,6 @@
 import type { GameAction } from './game-engine';
 import { EMPTY_GAME_STATE, type GameState } from './game-model';
+import { withRequestTimeout } from './request-timeout';
 
 export interface PlayerSession { id: string; teamNumber: number; gameId: string }
 export interface GameView {
@@ -65,14 +66,16 @@ export class GameClient {
     this.refreshing = (async () => {
       const started = Date.now();
       try {
-        const response = await this.fetcher(`/api/game?audience=${this.audience}`, {
-          cache: 'no-store', headers: this.etag ? { 'If-None-Match': this.etag } : {}, signal: AbortSignal.timeout(10000),
+        await withRequestTimeout(async signal => {
+          const response = await this.fetcher(`/api/game?audience=${this.audience}`, {
+            cache: 'no-store', headers: this.etag ? { 'If-None-Match': this.etag } : {}, signal,
+          });
+          if (response.status !== 304 && !response.ok) throw new Error('Connection interrupted. Reconnecting automatically.');
+          const serverTime = Number(response.headers.get('X-Server-Time'));
+          if (serverTime) this.serverOffset = serverTime - (started + Date.now()) / 2;
+          if (response.status === 304) { this.publish({ connection: 'connected', state: this.renderState() }); return; }
+          this.accept(await response.json() as GameResponse, response.headers.get('ETag'));
         });
-        if (response.status !== 304 && !response.ok) throw new Error('Connection interrupted. Reconnecting automatically.');
-        const serverTime = Number(response.headers.get('X-Server-Time'));
-        if (serverTime) this.serverOffset = serverTime - (started + Date.now()) / 2;
-        if (response.status === 304) { this.publish({ connection: 'connected', state: this.renderState() }); return; }
-        this.accept(await response.json() as GameResponse, response.headers.get('ETag'));
       } catch {
         this.publish({ connection: 'reconnecting' });
       }
@@ -118,14 +121,16 @@ export class GameClient {
         let lastError: unknown;
         for (let attempt = 0; attempt < 4; attempt++) {
           try {
-            const response = await this.fetcher('/api/game', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(10000) });
-            const data = await response.json();
-            if (!response.ok) {
-              if (response.status < 500) throw Object.assign(new Error(data.error || 'Action rejected.'), { permanent: true });
-              throw new Error(data.error || 'The game server is unavailable. Please retry.');
-            }
-            this.optimistic.delete(requestId);
-            this.accept(data as GameResponse, response.headers.get('ETag'));
+            await withRequestTimeout(async signal => {
+              const response = await this.fetcher('/api/game', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal });
+              const data = await response.json();
+              if (!response.ok) {
+                if (response.status < 500) throw Object.assign(new Error(data.error || 'Action rejected.'), { permanent: true });
+                throw new Error(data.error || 'The game server is unavailable. Please retry.');
+              }
+              this.optimistic.delete(requestId);
+              this.accept(data as GameResponse, response.headers.get('ETag'));
+            });
             return;
           } catch (error) {
             lastError = error;

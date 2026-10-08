@@ -2,8 +2,9 @@ import { createInitialState } from './game-initial.server';
 import { createHash, randomUUID, randomInt } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { applyGameAction, GameError, type Actor, type GameAction } from './game-engine';
+import { type SupabaseClient } from '@supabase/supabase-js';
+import { runtimeConfiguration, serverSupabase } from './runtime-config.server';
+import { actionSchema, applyGameAction, GameError, type Actor, type GameAction } from './game-engine';
 import { type GameState, type GeneratedTeam } from './game-model';
 
 export interface Snapshot { version: number; state: GameState }
@@ -40,14 +41,34 @@ export class SupabaseStorage implements StateStorage {
     let result = await this.client.from('game_teams').select('*').order('team_number');
     if (result.error?.code === 'PGRST205' || result.error?.code === '42P01') result = await this.client.from('teams').select('*').order('team_number');
     if (result.error && !['PGRST205', '42P01'].includes(result.error.code)) throw new Error(`Cannot import existing table setup (${result.error.code}).`);
-    const teams: GeneratedTeam[] | undefined = result.data?.length ? result.data.map(t => ({
-      teamNumber: t.team_number, teamCode: t.team_code, teamName: t.team_name, pairedWithTeam: t.paired_with_team ?? undefined,
-    })) : undefined;
+    let teams: GeneratedTeam[] | undefined;
+    if (result.data?.length) {
+      const imported = actionSchema.safeParse({ type: 'setGeneratedTeams', teams: result.data.map(t => ({
+        teamNumber: t.team_number, teamCode: typeof t.team_code === 'string' ? t.team_code.trim().toUpperCase() : t.team_code,
+        teamName: t.team_name, pairedWithTeam: t.paired_with_team ?? undefined,
+      })) });
+      if (!imported.success || imported.data.type !== 'setGeneratedTeams' ||
+          new Set(imported.data.teams.map(t => t.teamNumber)).size !== imported.data.teams.length ||
+          new Set(imported.data.teams.map(t => t.teamCode)).size !== imported.data.teams.length) {
+        throw new Error('Cannot import existing table setup. Use 2–16 unique table numbers within 1–16, unique four-letter codes and names of 1–100 characters. Correct game_teams (or teams) in Supabase and retry; no saved rows were changed.');
+      }
+      teams = imported.data.teams;
+    }
     const state = createInitialState(randomUUID(), teams);
     const plans = await this.client.from('round_plans').select('*').order('round_number');
     if (plans.error && !['PGRST205', '42P01'].includes(plans.error.code)) throw new Error(`Cannot import existing round plans (${plans.error.code}).`);
     if (plans.data?.length) {
-      state.roundPlans = plans.data.map(p => ({ roundNumber: p.round_number, word: p.word, hint: p.hint, numImposters: p.num_imposters }));
+      const imported = actionSchema.safeParse({ type: 'setRoundPlans', plans: plans.data.map((p, index) => ({
+        // Old round rows can have gaps after deletion; array order is the order
+        // played. Keep the words/hints and give each imported slot its actual number.
+        roundNumber: index + 1, word: p.word, hint: p.hint, numImposters: p.num_imposters ?? 1,
+      })) });
+      if (!imported.success || imported.data.type !== 'setRoundPlans' ||
+          plans.data.some(p => !Number.isInteger(p.round_number) || p.round_number < 1) ||
+          new Set(plans.data.map(p => p.round_number)).size !== plans.data.length) {
+        throw new Error('Cannot import existing round plans. Use 1–10 rounds, positive unique round numbers, words of 1–100 characters, hints of 1–500 characters and 1–15 imposters. Correct round_plans in Supabase and retry; no saved rows were changed.');
+      }
+      state.roundPlans = imported.data.plans;
       state.totalRounds = state.roundPlans.length;
     }
     return state;
@@ -191,17 +212,10 @@ export class GameRepository {
 let repository: GameRepository | undefined;
 export function getGameRepository(): GameRepository {
   if (repository) return repository;
-  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (url && key) {
-    repository = new GameRepository(new SupabaseStorage(createClient(url, key, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-      global: { fetch: (input, init) => fetch(input, { ...init, cache: 'no-store', signal: AbortSignal.timeout(10000) }) },
-    })));
+  const { storage } = runtimeConfiguration();
+  if (storage.mode === 'supabase') {
+    repository = new GameRepository(new SupabaseStorage(serverSupabase(storage)));
   } else {
-    if (process.env.K_SERVICE || (process.env.NODE_ENV === 'production' && process.env.GAME_STORAGE !== 'file')) {
-      throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for shared game persistence.');
-    }
     repository = new GameRepository(new FileStorage(process.env.GAME_DATA_FILE || path.join(process.cwd(), '.imposter-data/runtime.json')));
   }
   return repository;

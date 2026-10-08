@@ -35,6 +35,8 @@ export class DatabaseFixture {
         const body = JSON.parse(Buffer.concat(chunks).toString());
         let sql: string; let parameters: unknown[];
         switch (url.pathname) {
+          case '/rest/v1/rpc/imposter_game_readiness':
+            sql = 'SELECT public.imposter_game_readiness() AS result'; parameters = []; break;
           case '/rest/v1/rpc/imposter_commit_game_state':
             sql = 'SELECT public.imposter_commit_game_state($1,$2::jsonb,$3::uuid,$4,$5) AS result';
             parameters = [body.p_expected_version, body.p_next_state ? JSON.stringify(body.p_next_state) : null, body.p_request_id, body.p_actor_key, body.p_fingerprint]; break;

@@ -7,6 +7,10 @@ import { TestEnvironment, testPassword } from './helpers/environment';
 
 type Payload = { state: GameState; version: number; session: { id: string; teamNumber: number; gameId: string } | null };
 type Client = { id: string; teamNumber: number; cookie: string; server: number; etag?: string };
+const participantCount = Number(process.env.TEST_PARTICIPANTS ?? 100);
+if (!Number.isInteger(participantCount) || participantCount < 16 || participantCount > 200) {
+  throw new Error('TEST_PARTICIPANTS must be an integer from 16 to 200 so all sixteen tables are represented within the admission limit.');
+}
 const environment = new TestEnvironment(Number(process.env.TEST_DATABASE_LATENCY_MS || 75));
 let gameId = '';
 let hostCookie = '';
@@ -54,21 +58,21 @@ try {
   gameId = (await state()).state.gameId;
   const setup = await command({ type: 'setNumTeams', count: 16 });
   await command({ type: 'setNumRounds', count: 3 });
-  const clients: Client[] = Array.from({ length: 90 }, (_, i) => ({ id: randomUUID(), teamNumber: i % 16 + 1, cookie: '', server: i % 2 }));
+  const clients: Client[] = Array.from({ length: participantCount }, (_, i) => ({ id: randomUUID(), teamNumber: i % 16 + 1, cookie: '', server: i % 2 }));
   // Drop a database commit acknowledgement after it has actually committed.
   // Retried HTTP commands must return success without creating duplicate players.
   environment.database.dropBatchReplies = 1;
   await Promise.all(clients.map(client => command({ type: 'join', teamNumber: client.teamNumber, code: setup.state.generatedTeams[client.teamNumber - 1].teamCode, deviceId: client.id }, client)));
   const storedRoster = await environment.database.db.query<{ count: number }>("SELECT jsonb_array_length(state->'participants') AS count FROM public.game_runtime");
-  assert.equal(storedRoster.rows[0].count, 90);
+  assert.equal(storedRoster.rows[0].count, participantCount);
   let current = await state();
-  assert.equal(current.state.participants.length, 90);
-  assert.equal(new Set(current.state.participants.map(p => p.id)).size, 90);
-  console.log('PASS: 90 concurrent joins across two production app instances, including a lost commit response.');
+  assert.equal(current.state.participants.length, participantCount);
+  assert.equal(new Set(current.state.participants.map(p => p.id)).size, participantCount);
+  console.log(`PASS: ${participantCount} concurrent joins across two production app instances, including a lost commit response.`);
 
   await Promise.all(clients.map(client => command({ type: 'join', teamNumber: client.teamNumber, code: setup.state.generatedTeams[client.teamNumber - 1].teamCode, deviceId: client.id }, client)));
-  assert.equal((await state()).state.participants.length, 90);
-  console.log('PASS: 90 repeated logins keep exactly 90 players.');
+  assert.equal((await state()).state.participants.length, participantCount);
+  console.log(`PASS: ${participantCount} repeated logins keep exactly ${participantCount} players.`);
 
   current = await command({ type: 'startGame' });
   assert.equal(current.state.teams.length, 16);
@@ -89,12 +93,12 @@ try {
     await Promise.all(clients.map((client, i) => command({ type: 'submitAnswer', teamNumber: client.teamNumber, roundNumber: 1, collectionNumber, answer: `clue ${collectionNumber} player${i}` }, client)));
     current = await state(); assert.equal(current.state.submissions.length, 16 * collectionNumber);
   }
-  console.log('PASS: 270 simultaneous clue writes preserve one current clue for every table and collection.');
+  console.log(`PASS: ${participantCount * 3} clue writes in three concurrent batches preserve one current clue for every table and collection.`);
 
   await environment.restart(1);
   await Promise.all(clients.map(poll));
   const restarted = await state(1);
-  assert.equal(restarted.state.participants.length, 90); assert.equal(restarted.state.submissions.length, 48);
+  assert.equal(restarted.state.participants.length, participantCount); assert.equal(restarted.state.submissions.length, 48);
   console.log('PASS: restarting one app instance preserves every session, role and clue.');
 
   const beforeOutage = await state();
@@ -117,7 +121,7 @@ try {
     await response.json(); return response.status;
   }));
   assert.equal(outcomes.filter(s => s === 200).length, 16);
-  assert.equal(outcomes.filter(s => s === 409).length, 74);
+  assert.equal(outcomes.filter(s => s === 409).length, participantCount - 16);
   current = await state(); assert.equal(current.state.rounds[0].voteOrder.length, 16);
   assert.equal(Object.keys(current.state.rounds[0].votes).length, 16);
   const revealRequest = randomUUID();
@@ -125,7 +129,7 @@ try {
   const repeated = await command({ type: 'revealRoundResults', roundNumber: 1 }, undefined, revealRequest);
   assert.equal(repeated.version, revealed.version);
   assert.equal(revealed.state.teams.reduce((sum, t) => sum + t.score, 0), 16);
-  console.log('PASS: 90 concurrent votes yield exactly 16 table votes; retries do not duplicate scores.');
+  console.log(`PASS: ${participantCount} concurrent votes yield exactly 16 table votes; retries do not duplicate scores.`);
 
   for (let roundNumber = 2; roundNumber <= 3; roundNumber++) {
     await command({ type: 'advanceToNextRound', roundNumber: roundNumber - 1 });
@@ -149,7 +153,7 @@ try {
     const sorted = [...samples].sort((a, b) => a - b);
     return [name, { requests: samples.length, p95Ms: Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]), maxMs: Math.round(sorted.at(-1)!) }];
   }));
-  console.log(JSON.stringify({ participants: 90, instances: 2, simulatedDatabaseLatencyMs: environment.database.latencyMs, databaseCalls: environment.database.calls, batchWrites: environment.database.batchWrites, timings: metrics }, null, 2));
+  console.log(JSON.stringify({ participants: participantCount, instances: 2, simulatedDatabaseLatencyMs: environment.database.latencyMs, databaseCalls: environment.database.calls, batchWrites: environment.database.batchWrites, timings: metrics }, null, 2));
 } finally { await environment.stop(); }
 
 }

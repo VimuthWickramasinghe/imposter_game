@@ -1508,7 +1508,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
                     Table {currentRound.firstCorrectTeamId}
                   </p>
                   <p className="text-xs text-gray-500 mt-1">
-                    ⚡ First to vote correctly (+2 pts bonus)
+                    ⚡ First correct hunter: 2 points total (+1 bonus)
                   </p>
                 </>
               ) : (

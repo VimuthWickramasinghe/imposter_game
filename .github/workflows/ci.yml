@@ -3,6 +3,23 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  windows-deploy:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: ./tests/deployment-powershell.ps1
+        shell: pwsh
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --platform linux/amd64 -t imposter-game:ci .
+      - run: bash scripts/test-container.sh imposter-game:ci
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -17,6 +34,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm run test:hosting
       - run: npm run test:load
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
