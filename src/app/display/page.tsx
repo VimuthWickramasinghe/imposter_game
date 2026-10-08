@@ -374,7 +374,7 @@ export default function DisplayPage() {
                 <div className="flex items-center gap-3">
                     <div>
                         <h1 className="text-2xl md:text-3xl font-black tracking-tight text-white mt-0.5">
-                            FIND THE IMPOSTER
+                            FINDING IMPOSTER
                         </h1>
                     </div>
                 </div>

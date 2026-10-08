@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Find the Imposters - Admin & Game Portal",
+  title: "Finding Imposter",
   description: "Live Imposter game room management and player portal",
 };
 

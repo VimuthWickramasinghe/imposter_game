@@ -333,12 +333,12 @@ export default function Home() {
 
             {/* Top Navigation */}
             <header className="topbar">
-                <a className="brand" href="#top" aria-label="Find the Imposters home">
+                <a className="brand" href="#top" aria-label="Finding Imposter home">
                     <span className="brand-mark" aria-hidden="true" />
                     <span className="brand-name display">
-                        FIND THE
+                        FINDING
                         <br />
-                        IMPOSTERS
+                        IMPOSTER
                     </span>
                 </a>
                     <nav className="nav" aria-label="Main navigation">
@@ -368,7 +368,7 @@ export default function Home() {
             <section className="hero" id="top">
                 <div className="hero-copy">
                     <h1 className="display">
-                        Find the<span>IMPOSTER</span>
+                        Finding<span>IMPOSTER</span>
                     </h1>
                     <p>
                         Most teams know the word. Imposter only gets a hint. Work together with clues to expose the imposter!
@@ -643,7 +643,7 @@ export default function Home() {
             {/* Footer */}
             <footer className="footer">
                 <div className="footer-inner mono">
-                    <span>FIND THE IMPOSTERS</span>
+                    <span>FINDING IMPOSTER</span>
                     <a href="#top">Back to top ↑</a>
                 </div>
             </footer>

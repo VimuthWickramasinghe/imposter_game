@@ -84,7 +84,7 @@ Write-Host "`n[STEP 2/5] Configuring Google Cloud Secret Manager secrets..." -Fo
 Write-Host "These values will be stored securely and mounted directly into the Cloud Run container.`n"
 
 # Secret 1: LOGIN_URL (Printed on team slips)
-$defaultLoginUrl = if ($envMap.ContainsKey("LOGIN_URL")) { $envMap["LOGIN_URL"] } else { "https://imposter.keyblocks.org" }
+$defaultLoginUrl = if ($envMap.ContainsKey("LOGIN_URL")) { $envMap["LOGIN_URL"] } else { "https://imposters.keyblocks.org" }
 Set-GcpSecret -SecretName "LOGIN_URL" -Description "Game Portal URL printed on slips" -DefaultValue $defaultLoginUrl
 
 # Secret 2: NEXT_PUBLIC_SUPABASE_URL
