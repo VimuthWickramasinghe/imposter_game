@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import Link from "next/link";
 import { useGame } from "@/store/gameContext";
-import { supabase } from "@/lib/supabase";
 import type { Team } from "@/store/gameStore";
 
 // Vibrant wheel colors
@@ -65,7 +64,7 @@ function playVictoryFanfare(audioCtx: AudioContext | null) {
 }
 
 export default function DisplayPage() {
-    const { state } = useGame();
+    const { state, requestSync } = useGame();
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [selectedCollectionTab, setSelectedCollectionTab] = useState<number>(state.currentCollection || 1);
     const [loginUrl, setLoginUrl] = useState<string>("https://imposter.keyblocks.org");
@@ -81,20 +80,10 @@ export default function DisplayPage() {
 
     // Request state sync on mount and periodically in case of Wi-Fi blips in the hall
     useEffect(() => {
-        const reqSync = () => {
-            if (supabase && typeof window !== "undefined") {
-                const sbChannel = supabase.channel("imposter_game_realtime_sync");
-                sbChannel.send({
-                    type: "broadcast",
-                    event: "REQUEST_SYNC",
-                    payload: {},
-                });
-            }
-        };
-        reqSync();
-        const interval = setInterval(reqSync, 10000);
+        requestSync();
+        const interval = setInterval(requestSync, 10000);
         return () => clearInterval(interval);
-    }, []);
+    }, [requestSync]);
 
     // Spin Wheel state
     const [showWheelModal, setShowWheelModal] = useState(false);
@@ -154,11 +143,15 @@ export default function DisplayPage() {
     );
 
     const activeTeams = useMemo(() => {
+        if (state.qualifiedTeamIds && state.qualifiedTeamIds.length > 0) {
+            const qSet = new Set(state.qualifiedTeamIds);
+            return state.teams.filter((t) => qSet.has(t.id));
+        }
         if ((state.isGameRunning || state.currentRound > 0) && loggedInTeamNumbers.size > 0) {
             return state.teams.filter((t) => loggedInTeamNumbers.has(t.id));
         }
         return state.teams;
-    }, [state.isGameRunning, state.currentRound, state.teams, loggedInTeamNumbers]);
+    }, [state.isGameRunning, state.currentRound, state.teams, state.qualifiedTeamIds, loggedInTeamNumbers]);
 
     // Compute leaderboard and tie detection
     const sortedLeaderboard = useMemo(() => {
@@ -421,6 +414,24 @@ export default function DisplayPage() {
                         <span>{isFullscreen ? "🗗 Exit Fullscreen" : "⛶ Fullscreen"}</span>
                     </button>
 
+                    <button
+                        type="button"
+                        onClick={() => {
+                            if (typeof window !== "undefined") {
+                                if (!state.isGameRunning && state.currentRound === 0) {
+                                    try {
+                                        localStorage.removeItem("imposter_game_state_v2");
+                                    } catch {}
+                                }
+                                requestSync();
+                            }
+                        }}
+                        title="Sync with Host or Refresh Lobby"
+                        className="bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold px-3 py-2 rounded-xl border border-slate-700 transition flex items-center gap-1.5 cursor-pointer"
+                    >
+                        <span>🔄 Sync</span>
+                    </button>
+
                     <Link
                         href="/admin"
                         className="bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-xs font-semibold px-3 py-2 rounded-xl border border-slate-700/80 transition"
@@ -485,14 +496,33 @@ export default function DisplayPage() {
 
                         {/* Tables Check-In Status Cards */}
                         <div>
-                            <div className="flex items-center justify-between mb-3 px-1">
-                                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-400">
-                                    Registered Tables &amp; Player Attendance
-                                </h3>
-                                <span className="text-xs font-mono text-emerald-400">
-                                    {state.teams.filter((t) => state.participants.some((p) => p.teamNumber === t.id)).length} of {state.teams.length} Tables Checked In
-                                </span>
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 px-1">
+                                <div>
+                                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-300">
+                                        Registered Tables &amp; Player Attendance
+                                    </h3>
+                                    <p className="text-xs text-slate-400 mt-0.5">
+                                        Live attendance updates automatically as participants enter their table slip code.
+                                    </p>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <span className={`text-xs font-mono font-bold px-3 py-1 rounded-full border ${
+                                        state.participants.length > 0
+                                            ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                                            : "bg-slate-800 text-slate-400 border-slate-700"
+                                    }`}>
+                                        {state.teams.filter((t) => state.participants.some((p) => p.teamNumber === t.id)).length} of {state.teams.length} Tables Checked In
+                                    </span>
+                                </div>
                             </div>
+
+                            {state.participants.length === 0 && (
+                                <div className="mb-4 bg-slate-900/80 border border-slate-800 rounded-2xl p-4 text-center">
+                                    <p className="text-sm text-slate-400">
+                                        ⏳ <strong className="text-white">Lobby is open:</strong> No players have joined yet. Scan the QR code above to check in your table!
+                                    </p>
+                                </div>
+                            )}
 
                             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
                                 {state.teams.map((team) => {
@@ -502,34 +532,52 @@ export default function DisplayPage() {
                                     return (
                                         <div
                                             key={team.id}
-                                            className={`p-4 rounded-2xl border transition-all ${isCheckedIn
-                                                    ? "bg-slate-800/90 border-emerald-500/50 shadow-md shadow-emerald-950/20"
-                                                    : "bg-slate-900/60 border-slate-800 opacity-60"
-                                                }`}
+                                            className={`p-4 rounded-2xl border transition-all ${
+                                                isCheckedIn
+                                                    ? "bg-slate-800/90 border-emerald-500/60 shadow-lg shadow-emerald-950/30"
+                                                    : "bg-slate-900/40 border-slate-800/80 opacity-60"
+                                            }`}
                                         >
                                             <div className="flex items-center justify-between">
-                                                <span className="text-xs font-mono font-bold text-slate-400">
+                                                <span className={`text-xs font-mono font-bold ${isCheckedIn ? "text-emerald-300" : "text-slate-500"}`}>
                                                     Table {team.id}
                                                 </span>
                                                 {isCheckedIn ? (
-                                                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                                                    <span className="flex h-2.5 w-2.5 relative">
+                                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                                                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500" />
+                                                    </span>
                                                 ) : (
-                                                    <span className="w-2.5 h-2.5 rounded-full bg-slate-600" />
+                                                    <span className="w-2 h-2 rounded-full bg-slate-700" />
                                                 )}
                                             </div>
 
-                                            <div className="my-2">
-                                                <div className="text-2xl font-black text-white">
-                                                    {teamPlayers.length}
-                                                </div>
-                                                <p className="text-[10px] text-slate-400 uppercase font-semibold">
-                                                    {teamPlayers.length === 1 ? "Player" : "Players"}
-                                                </p>
+                                            <div className="my-2.5">
+                                                {isCheckedIn ? (
+                                                    <>
+                                                        <div className="text-2xl font-black text-emerald-400">
+                                                            {teamPlayers.length}
+                                                        </div>
+                                                        <p className="text-[10px] text-emerald-300 uppercase font-bold tracking-wider">
+                                                            {teamPlayers.length === 1 ? "Player Ready" : "Players Ready"}
+                                                        </p>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <div className="text-sm text-slate-500 font-medium py-1">
+                                                            Empty
+                                                        </div>
+                                                        <p className="text-[10px] text-slate-600 font-mono">
+                                                            Awaiting login
+                                                        </p>
+                                                    </>
+                                                )}
                                             </div>
 
-                                            <div className="pt-2 border-t border-slate-700/50 flex items-center justify-between">
-                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${isCheckedIn ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-800 text-slate-500"
-                                                    }`}>
+                                            <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
+                                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                                    isCheckedIn ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-800/60 text-slate-500"
+                                                }`}>
                                                     {isCheckedIn ? "✓ Ready" : "Waiting"}
                                                 </span>
                                                 <span className="text-[10px] font-mono text-slate-500">

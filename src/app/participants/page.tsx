@@ -577,12 +577,13 @@ export default function ParticipantsPage() {
                                         key={t.id}
                                         type="button"
                                         onClick={() => setSelectedVote(t.id)}
-                                        className={`py-3 px-2 rounded-xl border text-sm font-bold transition cursor-pointer ${
-                                            selectedVote === t.id
-                                                ? 'bg-red-600 text-white border-red-700 shadow-sm'
-                                                : t.id === team.teamNumber
-                                                ? 'bg-gray-100 text-gray-400 border-gray-200'
-                                                : 'bg-white text-gray-800 border-gray-200 hover:border-red-300'
+                                        disabled={t.id === team.teamNumber}
+                                        className={`py-3 px-2 rounded-xl border text-sm font-bold transition ${
+                                            t.id === team.teamNumber
+                                                ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed opacity-60'
+                                                : selectedVote === t.id
+                                                ? 'bg-red-600 text-white border-red-700 shadow-sm cursor-pointer'
+                                                : 'bg-white text-gray-800 border-gray-200 hover:border-red-300 cursor-pointer'
                                         }`}
                                     >
                                         Table {t.id} {t.id === team.teamNumber ? '(You)' : ''}
@@ -592,7 +593,7 @@ export default function ParticipantsPage() {
                             <button
                                 type="button"
                                 onClick={handleVoteSubmit}
-                                disabled={!selectedVote}
+                                disabled={!selectedVote || selectedVote === team.teamNumber}
                                 className="w-full mt-2 bg-red-600 hover:bg-red-700 text-white font-bold py-3 rounded-xl disabled:bg-gray-200 disabled:text-gray-400 transition"
                             >
                                 Confirm Vote →

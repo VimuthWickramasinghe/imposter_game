@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, type ReactNode } from 'react';
+import React, { useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
 import { GameContext } from './gameContext';
 import {
   supabase,
@@ -282,9 +282,17 @@ function getInitialState(): GameState {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
+          // If the game is not actively in progress, NEVER restore stale participants from previous sessions!
+          // Fresh lobbies must start with 0 participants so that old test runs never linger.
+          const isActivelyRunning = Boolean(parsed.isGameRunning && parsed.currentRound && parsed.currentRound > 0);
           return sanitizeGameState({
             ...defaultState,
             ...parsed,
+            participants: isActivelyRunning ? (parsed.participants || []) : [],
+            submissions: isActivelyRunning ? (parsed.submissions || []) : [],
+            rounds: isActivelyRunning ? (parsed.rounds || []) : [],
+            phase: isActivelyRunning ? (parsed.phase || 'discussion') : 'setup',
+            currentRound: isActivelyRunning ? (parsed.currentRound || 1) : 0,
             timerIsRunning: false, // Don't resume timer automatically on page reload
           });
         }
@@ -328,6 +336,7 @@ export interface GameContextType {
   revealRoundResults: () => void;
   revealWinnerAndFinish: () => void;
   resetGameProgress: () => void;
+  requestSync: () => void;
 }
 
 export function GameProvider({ children }: { children: ReactNode }) {
@@ -390,19 +399,16 @@ export function GameProvider({ children }: { children: ReactNode }) {
       const incState = incoming as Partial<GameState>;
 
       setStateInternal((current) => {
-        // Protect active game from being reverted by stale or unstarted broadcasts
-        const currentActive = current.isGameRunning || current.currentRound > 0;
-        const incomingActive = incState.isGameRunning || (incState.currentRound ?? 0) > 0;
+        const currentVer = current.stateVersion ?? 0;
+        const incomingVer = incState.stateVersion ?? 0;
 
-        if (currentActive && !incomingActive) {
-          // Do not allow an unstarted state from another device to overwrite an active running game!
+        // Ignore unversioned broadcasts from newly opened blank tabs
+        if (incomingVer <= 0) {
           return current;
         }
 
-        // If incoming version is strictly older than current, ignore it
-        const currentVer = current.stateVersion ?? 0;
-        const incomingVer = incState.stateVersion ?? 0;
-        if (incomingVer > 0 && currentVer > 0 && incomingVer < currentVer) {
+        // Ignore strictly older versions
+        if (incomingVer < currentVer) {
           return current;
         }
 
@@ -419,6 +425,39 @@ export function GameProvider({ children }: { children: ReactNode }) {
       });
     };
 
+    // Helper to immediately apply an authoritative host game reset
+    const applyResetState = (resetPayload: unknown) => {
+      if (!resetPayload || typeof resetPayload !== 'object') return;
+      const s = resetPayload as GameState;
+      setStateInternal((current) => {
+        const resetClean: GameState = {
+          ...current,
+          ...s,
+          isGameRunning: false,
+          phase: 'setup',
+          currentRound: 0,
+          currentCollection: 1,
+          rounds: [],
+          participants: [],
+          submissions: [],
+          qualifiedTeamIds: [],
+          timerIsRunning: false,
+          timerEndTime: null,
+          teams: buildTeamsFromGenerated(s.generatedTeams || current.generatedTeams),
+          stateVersion: Math.max(s.stateVersion || 0, (current.stateVersion || 0) + 1),
+          updatedAt: Date.now(),
+        };
+
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(resetClean));
+          sessionStorage.removeItem("imposter-team");
+          localStorage.removeItem("imposter-team");
+        } catch {}
+
+        return resetClean;
+      });
+    };
+
     let cleanup = () => {};
 
     if (typeof BroadcastChannel !== 'undefined') {
@@ -426,7 +465,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
       broadcastChannelRef.current = channel;
 
       channel.onmessage = (event) => {
-        if (event.data?.type === 'STATE_UPDATE' && event.data.payload) {
+        if (event.data?.type === 'STATE_RESET' && event.data.payload) {
+          applyResetState(event.data.payload);
+        } else if (event.data?.type === 'STATE_UPDATE' && event.data.payload) {
           applyIncomingState(event.data.payload);
         }
       };
@@ -458,6 +499,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
       supabaseChannelRef.current = sbChannel;
 
       sbChannel
+        .on('broadcast', { event: 'STATE_RESET' }, ({ payload }) => {
+          if (payload && typeof payload === 'object') {
+            applyResetState(payload);
+          }
+        })
         .on('broadcast', { event: 'STATE_UPDATE' }, ({ payload }) => {
           if (payload && typeof payload === 'object') {
             applyIncomingState(payload);
@@ -595,6 +641,10 @@ export function GameProvider({ children }: { children: ReactNode }) {
       loadParticipantsFromDatabase().then((res) => {
         if (res.success && res.data.length > 0) {
           setStateInternal((current) => {
+            // Only sync participants from database if a game is actively running in progress
+            if (!current.isGameRunning && current.currentRound === 0) {
+              return current;
+            }
             const existingDeviceIds = new Set(current.participants.map((p) => p.deviceId).filter(Boolean));
             const toAdd = res.data.filter((p) => !p.deviceId || !existingDeviceIds.has(p.deviceId));
             if (toAdd.length === 0) return current;
@@ -926,10 +976,16 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   const clearParticipants = () => {
     clearAllParticipantsFromDatabase().catch(() => {});
-    updateAndBroadcast((s) => ({
-      ...s,
-      participants: [],
-    }));
+    updateAndBroadcast((s) => {
+      const next = {
+        ...s,
+        participants: [],
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
   };
 
   /**
@@ -1159,6 +1215,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
   };
 
   const castVote = (voterTeamId: number, targetTeamId: number) => {
+    if (voterTeamId === targetTeamId) return; // Prevent voting for own team
     const activeRoundNum = state.currentRound || 1;
 
     // 1. Persist to Supabase table "game_votes"
@@ -1406,23 +1463,78 @@ export function GameProvider({ children }: { children: ReactNode }) {
     clearAllParticipantsFromDatabase().catch(() => {});
     clearAllVotesFromDatabase().catch(() => {});
 
-    updateAndBroadcast((s) => ({
-      ...s,
-      isGameRunning: false,
-      phase: 'setup',
-      currentRound: 0,
-      currentCollection: 1,
-      rounds: [],
-      participants: [],
-      submissions: [],
-      qualifiedTeamIds: [],
-      timerRemaining: s.timerDuration,
-      timerEndTime: null,
-      timerIsRunning: false,
-      timerFinished: false,
-      teams: buildTeamsFromGenerated(s.generatedTeams),
-    }));
+    setStateInternal((s) => {
+      const nextVer = (s.stateVersion || 0) + 1;
+      const resetState: GameState = {
+        ...s,
+        isGameRunning: false,
+        phase: 'setup',
+        currentRound: 0,
+        currentCollection: 1,
+        rounds: [],
+        participants: [],
+        submissions: [],
+        qualifiedTeamIds: [],
+        timerRemaining: s.timerDuration,
+        timerEndTime: null,
+        timerIsRunning: false,
+        timerFinished: false,
+        teams: buildTeamsFromGenerated(s.generatedTeams),
+        stateVersion: nextVer,
+        updatedAt: Date.now(),
+      };
+
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(resetState));
+          sessionStorage.removeItem("imposter-team");
+          localStorage.removeItem("imposter-team");
+        } catch {}
+
+        broadcastChannelRef.current?.postMessage({ type: 'STATE_RESET', payload: resetState });
+        broadcastChannelRef.current?.postMessage({ type: 'STATE_UPDATE', payload: resetState });
+
+        if (supabaseChannelRef.current) {
+          supabaseChannelRef.current.send({
+            type: 'broadcast',
+            event: 'STATE_RESET',
+            payload: resetState,
+          });
+          supabaseChannelRef.current.send({
+            type: 'broadcast',
+            event: 'STATE_UPDATE',
+            payload: resetState,
+          });
+        }
+
+        saveGameStateToDatabase({
+          stateVersion: resetState.stateVersion,
+          phase: resetState.phase,
+          currentRound: resetState.currentRound,
+          currentCollection: resetState.currentCollection,
+          timerDuration: resetState.timerDuration,
+          timerEndTime: null,
+          timerIsRunning: false,
+          stateJson: resetState,
+        }).catch(() => {});
+      }
+
+      return resetState;
+    });
   };
+
+  const requestSync = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      broadcastChannelRef.current?.postMessage({ type: 'REQUEST_SYNC' });
+      if (supabaseChannelRef.current) {
+        supabaseChannelRef.current.send({
+          type: 'broadcast',
+          event: 'REQUEST_SYNC',
+          payload: {},
+        });
+      }
+    }
+  }, []);
 
   return (
     <GameContext.Provider
@@ -1454,6 +1566,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         revealRoundResults,
         revealWinnerAndFinish,
         resetGameProgress,
+        requestSync,
       }}
     >
       {children}
