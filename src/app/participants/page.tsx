@@ -230,13 +230,18 @@ function getStoredTeam(): TeamEntry | null {
 }
 
 export default function ParticipantsPage() {
-    const { state, castVote, submitAnswer, setGeneratedTeams } = useGame();
+    const { state, castVote, submitAnswer, setGeneratedTeams, requestSync } = useGame();
     const [team, setTeam] = useState<TeamEntry | null>(getStoredTeam);
     const [submittedWord, setSubmittedWord] = useState("");
     const [clueError, setClueError] = useState<string | null>(null);
     const [selectedVote, setSelectedVote] = useState<number | null>(null);
     const [showWarningModal, setShowWarningModal] = useState(false);
     const [pendingWarnings, setPendingWarnings] = useState<ClueWarning[]>([]);
+
+    // Request authoritative sync from host on mount
+    useEffect(() => {
+        requestSync();
+    }, [requestSync]);
 
     // Sync stored team from storage on mount
     useEffect(() => {

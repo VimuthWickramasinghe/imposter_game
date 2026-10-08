@@ -251,6 +251,22 @@ const STORAGE_KEY = 'imposter_game_state_v2';
 const BROADCAST_CHANNEL_NAME = 'imposter_game_sync_v2';
 
 /**
+ * Checks if the current browser window is an authoritative host admin session.
+ * Only the admin tab/session is allowed to broadcast game state updates across the room.
+ */
+export function isLocalAdminSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      sessionStorage.getItem('imposter_admin_logged_in') === 'true' ||
+      window.location.pathname.startsWith('/admin')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Ensures eliminated teams never reappear once a game is in progress.
  * If the game is running or past round 0, filters teams to only those that qualified.
  */
@@ -278,24 +294,32 @@ function sanitizeGameState(s: GameState): GameState {
 function getInitialState(): GameState {
   if (typeof window !== 'undefined') {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          // If the game is not actively in progress, NEVER restore stale participants from previous sessions!
-          // Fresh lobbies must start with 0 participants so that old test runs never linger.
-          const isActivelyRunning = Boolean(parsed.isGameRunning && parsed.currentRound && parsed.currentRound > 0);
-          return sanitizeGameState({
-            ...defaultState,
-            ...parsed,
-            participants: isActivelyRunning ? (parsed.participants || []) : [],
-            submissions: isActivelyRunning ? (parsed.submissions || []) : [],
-            rounds: isActivelyRunning ? (parsed.rounds || []) : [],
-            phase: isActivelyRunning ? (parsed.phase || 'discussion') : 'setup',
-            currentRound: isActivelyRunning ? (parsed.currentRound || 1) : 0,
-            timerIsRunning: false, // Don't resume timer automatically on page reload
-          });
+      // ONLY the admin panel is permitted to restore previous game sessions from localStorage
+      if (isLocalAdminSession()) {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed && typeof parsed === 'object') {
+            const isActivelyRunning = Boolean(parsed.isGameRunning && parsed.currentRound && parsed.currentRound > 0);
+            return sanitizeGameState({
+              ...defaultState,
+              ...parsed,
+              participants: isActivelyRunning ? (parsed.participants || []) : [],
+              submissions: isActivelyRunning ? (parsed.submissions || []) : [],
+              rounds: isActivelyRunning ? (parsed.rounds || []) : [],
+              phase: isActivelyRunning ? (parsed.phase || 'discussion') : 'setup',
+              currentRound: isActivelyRunning ? (parsed.currentRound || 1) : 0,
+              timerIsRunning: false,
+              isAdminLoggedIn: true,
+            });
+          }
         }
+      } else {
+        // Non-admin devices (mobile participants, landing page, display screen):
+        // Always start with clean default state! Purge any stale game state so refreshes never start a game.
+        try {
+          localStorage.removeItem(STORAGE_KEY);
+        } catch {}
       }
     } catch {
       // ignore parsing error
@@ -346,6 +370,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
   const supabaseChannelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
 
   // Synchronize state changes to localStorage, BroadcastChannel, and Supabase Realtime
+  // STRICT ARCHITECTURE: ONLY the host admin session is allowed to broadcast state updates!
   const updateAndBroadcast = (updater: (prev: GameState) => GameState) => {
     setStateInternal((prev) => {
       const intermediate = updater(prev);
@@ -356,7 +381,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         updatedAt: Date.now(),
       });
 
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && isLocalAdminSession()) {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
           broadcastChannelRef.current?.postMessage({ type: 'STATE_UPDATE', payload: next });
@@ -393,7 +418,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // Helper to safely apply an incoming external state update
+    // Helper to safely apply an incoming external state update from the host
     const applyIncomingState = (incoming: unknown) => {
       if (!incoming || typeof incoming !== 'object') return;
       const incState = incoming as Partial<GameState>;
@@ -415,11 +440,18 @@ export function GameProvider({ children }: { children: ReactNode }) {
         const merged = sanitizeGameState({
           ...current,
           ...(incState as GameState),
+          // CRITICAL: Preserve local admin login status! Remote broadcasts must NEVER grant or revoke admin status.
+          isAdminLoggedIn: current.isAdminLoggedIn,
+          stateVersion: Math.max(incomingVer, currentVer),
+          updatedAt: incState.updatedAt || Date.now(),
         });
 
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-        } catch {}
+        // Only save to localStorage if this client is Admin (to prevent participants from persisting stale games)
+        if (typeof window !== 'undefined' && isLocalAdminSession()) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+          } catch {}
+        }
 
         return merged;
       });
@@ -444,15 +476,22 @@ export function GameProvider({ children }: { children: ReactNode }) {
           timerIsRunning: false,
           timerEndTime: null,
           teams: buildTeamsFromGenerated(s.generatedTeams || current.generatedTeams),
+          isAdminLoggedIn: current.isAdminLoggedIn,
           stateVersion: Math.max(s.stateVersion || 0, (current.stateVersion || 0) + 1),
           updatedAt: Date.now(),
         };
 
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(resetClean));
-          sessionStorage.removeItem("imposter-team");
-          localStorage.removeItem("imposter-team");
-        } catch {}
+        if (typeof window !== 'undefined') {
+          try {
+            if (isLocalAdminSession()) {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(resetClean));
+            } else {
+              localStorage.removeItem(STORAGE_KEY);
+            }
+            sessionStorage.removeItem("imposter-team");
+            localStorage.removeItem("imposter-team");
+          } catch {}
+        }
 
         return resetClean;
       });
@@ -469,6 +508,16 @@ export function GameProvider({ children }: { children: ReactNode }) {
           applyResetState(event.data.payload);
         } else if (event.data?.type === 'STATE_UPDATE' && event.data.payload) {
           applyIncomingState(event.data.payload);
+        } else if (event.data?.type === 'REQUEST_SYNC') {
+          setStateInternal((current) => {
+            if (isLocalAdminSession() && broadcastChannelRef.current) {
+              broadcastChannelRef.current.postMessage({
+                type: 'STATE_UPDATE',
+                payload: current,
+              });
+            }
+            return current;
+          });
         }
       };
 
@@ -527,7 +576,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
                 joinedAt: p.joinedAt || Date.now(),
               };
               const next = { ...current, participants: [...filtered, newPart] };
-              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+              if (isLocalAdminSession()) {
+                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+              }
               return next;
             }
             const count = current.participants.filter((ep) => ep.teamNumber === p.teamNumber).length + 1;
@@ -539,7 +590,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
               joinedAt: p.joinedAt || Date.now(),
             };
             const next = { ...current, participants: [...current.participants, newPart] };
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            if (isLocalAdminSession()) {
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            }
             return next;
           });
         })
@@ -554,7 +607,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
               t.id === sub.teamNumber ? { ...t, hasSubmittedWord: true, submittedWord: sub.answer } : t
             );
             const next = { ...current, teams: updatedTeams, submissions: [...existing, sub] };
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            if (isLocalAdminSession()) {
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            }
             return next;
           });
         })
@@ -578,14 +633,16 @@ export function GameProvider({ children }: { children: ReactNode }) {
             rounds[rIdx] = curRound;
             const teams = current.teams.map((t) => (t.id === voterTeamId ? { ...t, votedFor: targetTeamId } : t));
             const next = { ...current, rounds, teams };
-            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            if (isLocalAdminSession()) {
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            }
             return next;
           });
         })
         .on('broadcast', { event: 'REQUEST_SYNC' }, () => {
           // If host receives request sync, broadcast current state to help new/rejoining participant
           setStateInternal((current) => {
-            if (current.isAdminLoggedIn && supabaseChannelRef.current) {
+            if (isLocalAdminSession() && supabaseChannelRef.current) {
               supabaseChannelRef.current.send({
                 type: 'broadcast',
                 event: 'STATE_UPDATE',
@@ -720,8 +777,20 @@ export function GameProvider({ children }: { children: ReactNode }) {
     }
   }, [state.timerIsRunning, state.timerEndTime]);
 
+  // Restore admin session on mount if valid
+  useEffect(() => {
+    if (typeof window !== 'undefined' && isLocalAdminSession()) {
+      setStateInternal((prev) => ({ ...prev, isAdminLoggedIn: true }));
+    }
+  }, []);
+
   const loginAdmin = (username: string, password = ''): boolean => {
-    updateAndBroadcast((s) => ({
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem('imposter_admin_logged_in', 'true');
+      } catch {}
+    }
+    setStateInternal((s) => ({
       ...s,
       admin: s.admin ?? { username, password, createdAt: Date.now() },
       isAdminLoggedIn: true,
@@ -730,7 +799,12 @@ export function GameProvider({ children }: { children: ReactNode }) {
   };
 
   const logoutAdmin = () => {
-    updateAndBroadcast((s) => ({
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.removeItem('imposter_admin_logged_in');
+      } catch {}
+    }
+    setStateInternal((s) => ({
       ...s,
       isAdminLoggedIn: false,
     }));
@@ -919,7 +993,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
           deviceId: devId,
         };
         const next = { ...s, participants: [...filtered, updatedParticipant] };
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+        if (isLocalAdminSession()) {
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+        }
         return next;
       }
 
@@ -932,14 +1008,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
         deviceId: devId,
       };
       const next = { ...s, participants: [...s.participants, newParticipant] };
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      if (isLocalAdminSession()) {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      }
       return next;
     });
-
-    // 4. If host is logged in, broadcast authoritative state
-    if (state.isAdminLoggedIn) {
-      updateAndBroadcast((s) => s);
-    }
 
     return true;
   };
@@ -976,16 +1049,10 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   const clearParticipants = () => {
     clearAllParticipantsFromDatabase().catch(() => {});
-    updateAndBroadcast((s) => {
-      const next = {
-        ...s,
-        participants: [],
-      };
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+    updateAndBroadcast((s) => ({
+      ...s,
+      participants: [],
+    }));
   };
 
   /**
@@ -1205,13 +1272,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
         teams: updatedTeams,
         submissions: [...existingSubmissions, newSub],
       };
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      if (isLocalAdminSession()) {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      }
       return next;
     });
-
-    if (state.isAdminLoggedIn) {
-      updateAndBroadcast((s) => s);
-    }
   };
 
   const castVote = (voterTeamId: number, targetTeamId: number) => {
@@ -1252,13 +1317,11 @@ export function GameProvider({ children }: { children: ReactNode }) {
       rounds[rIdx] = { ...current, voteOrder, firstCorrectTeamId: firstCorrect };
       const teams = s.teams.map((t) => (t.id === voterTeamId ? { ...t, votedFor: targetTeamId } : t));
       const next = { ...s, rounds, teams };
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      if (isLocalAdminSession()) {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+      }
       return next;
     });
-
-    if (state.isAdminLoggedIn) {
-      updateAndBroadcast((s) => s);
-    }
   };
 
   /**

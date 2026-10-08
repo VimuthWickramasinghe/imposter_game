@@ -15,7 +15,7 @@ const steps = [
 
 export default function Home() {
     const router = useRouter();
-    const { state, registerParticipant } = useGame();
+    const { state, registerParticipant, requestSync } = useGame();
     const [joinOpen, setJoinOpen] = useState(false);
     const [teamCode, setTeamCode] = useState("");
     const [teamNumber, setTeamNumber] = useState("");
@@ -28,6 +28,11 @@ export default function Home() {
     const openTimeRef = useRef(0);
     const joinSectionRef = useRef<HTMLDivElement | null>(null);
     const numberInputRef = useRef<HTMLInputElement | null>(null);
+
+    // Request authoritative sync from host on mount
+    useEffect(() => {
+        requestSync();
+    }, [requestSync]);
 
     // Sync stored team and device ID on mount
     useEffect(() => {
