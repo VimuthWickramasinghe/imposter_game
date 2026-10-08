@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, type ReactNode } from 'react';
+import { usePathname } from 'next/navigation';
 import { GameContext } from './gameContext';
 import {
   supabase,
@@ -250,6 +251,62 @@ const defaultState: GameState = {
 const STORAGE_KEY = 'imposter_game_state_v2';
 const BROADCAST_CHANNEL_NAME = 'imposter_game_sync_v2';
 
+export interface ConnectedDevice {
+  deviceId: string;
+  role: 'admin' | 'participant' | 'display' | 'guest';
+  tableNumber?: number | null;
+  page: string;
+  onlineAt: number;
+}
+
+/**
+ * Returns or creates a persistent device ID for this physical device.
+ */
+export function getOrCreateDeviceId(): string {
+  if (typeof window === 'undefined') return 'server_session';
+  try {
+    let devId = localStorage.getItem('imposter_device_id');
+    if (!devId) {
+      devId = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      localStorage.setItem('imposter_device_id', devId);
+    }
+    return devId;
+  } catch {
+    return `dev_anon_${Math.random().toString(36).slice(2, 7)}`;
+  }
+}
+
+/**
+ * Returns metadata about the current client for presence visualization.
+ */
+export function getClientMetadata(customPath?: string): { role: 'admin' | 'participant' | 'display' | 'guest'; tableNumber?: number | null; page: string } {
+  if (typeof window === 'undefined') {
+    return { role: 'guest', page: customPath || '/' };
+  }
+  const path = customPath || window.location.pathname;
+  if (isLocalAdminSession() || path.startsWith('/admin')) {
+    return { role: 'admin', page: path };
+  }
+  if (path.startsWith('/display')) {
+    return { role: 'display', page: path };
+  }
+  let tableNum: number | null = null;
+  try {
+    const raw = sessionStorage.getItem('imposter-team') || localStorage.getItem('imposter-team');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.teamNumber === 'number') {
+        tableNum = parsed.teamNumber;
+      }
+    }
+  } catch {}
+
+  if (tableNum !== null || path.startsWith('/participants')) {
+    return { role: 'participant', tableNumber: tableNum, page: path };
+  }
+  return { role: 'guest', page: path };
+}
+
 /**
  * Checks if the current browser window is an authoritative host admin session.
  * Only the admin tab/session is allowed to broadcast game state updates across the room.
@@ -304,7 +361,7 @@ function getInitialState(): GameState {
             return sanitizeGameState({
               ...defaultState,
               ...parsed,
-              participants: isActivelyRunning ? (parsed.participants || []) : [],
+              participants: parsed.participants || [],
               submissions: isActivelyRunning ? (parsed.submissions || []) : [],
               rounds: isActivelyRunning ? (parsed.rounds || []) : [],
               phase: isActivelyRunning ? (parsed.phase || 'discussion') : 'setup',
@@ -330,6 +387,7 @@ function getInitialState(): GameState {
 
 export interface GameContextType {
   state: GameState;
+  connectedDevices: ConnectedDevice[];
   loginAdmin: (username: string, password?: string) => boolean;
   logoutAdmin: () => void;
   // Tab 1: Team Setup
@@ -364,7 +422,21 @@ export interface GameContextType {
 }
 
 export function GameProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
   const [state, setStateInternal] = useState<GameState>(getInitialState);
+  const [connectedDevices, setConnectedDevices] = useState<ConnectedDevice[]>(() => {
+    if (typeof window === 'undefined') return [];
+    const meta = getClientMetadata();
+    return [
+      {
+        deviceId: getOrCreateDeviceId(),
+        role: meta.role,
+        tableNumber: meta.tableNumber,
+        page: meta.page,
+        onlineAt: Date.now(),
+      },
+    ];
+  });
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const supabaseChannelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
@@ -497,6 +569,78 @@ export function GameProvider({ children }: { children: ReactNode }) {
       });
     };
 
+    // Helper to safely register a participant from an incoming cross-device or cross-tab broadcast
+    const handleIncomingParticipantJoin = (payload: unknown) => {
+      if (!payload || typeof payload !== 'object') return;
+      const p = payload as { id?: string; teamNumber: number; deviceId?: string; playerName?: string; joinedAt?: number };
+      if (!p.teamNumber) return;
+
+      const devId = p.deviceId;
+      if (devId) {
+        const devEntry: ConnectedDevice = {
+          deviceId: devId,
+          role: 'participant',
+          tableNumber: p.teamNumber,
+          page: '/participants',
+          onlineAt: p.joinedAt || Date.now(),
+        };
+        setConnectedDevices((prev) => {
+          const map = new Map(prev.map((d) => [d.deviceId, d]));
+          map.set(devId, devEntry);
+          return Array.from(map.values());
+        });
+      }
+
+      setStateInternal((current) => {
+        let updated: Participant[];
+        if (devId) {
+          const exists = current.participants.some((ep) => ep.deviceId === devId && ep.teamNumber === p.teamNumber);
+          if (exists) return current;
+          const filtered = current.participants.filter((ep) => ep.deviceId !== devId);
+          const count = filtered.filter((ep) => ep.teamNumber === p.teamNumber).length + 1;
+          const newPart: Participant = {
+            id: p.id || `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            teamNumber: p.teamNumber,
+            playerName: p.playerName || `Player ${count}`,
+            deviceId: devId,
+            joinedAt: p.joinedAt || Date.now(),
+          };
+          updated = [...filtered, newPart];
+        } else {
+          const count = current.participants.filter((ep) => ep.teamNumber === p.teamNumber).length + 1;
+          const newPart: Participant = {
+            id: p.id || `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            teamNumber: p.teamNumber,
+            playerName: p.playerName || `Player ${count}`,
+            deviceId: p.deviceId,
+            joinedAt: p.joinedAt || Date.now(),
+          };
+          updated = [...current.participants, newPart];
+        }
+
+        const next = {
+          ...current,
+          participants: updated,
+          updatedAt: Date.now(),
+        };
+
+        if (isLocalAdminSession()) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+          } catch {}
+          broadcastChannelRef.current?.postMessage({ type: 'STATE_UPDATE', payload: next });
+          if (supabaseChannelRef.current) {
+            supabaseChannelRef.current.send({
+              type: 'broadcast',
+              event: 'STATE_UPDATE',
+              payload: next,
+            });
+          }
+        }
+        return next;
+      });
+    };
+
     let cleanup = () => {};
 
     if (typeof BroadcastChannel !== 'undefined') {
@@ -508,6 +652,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
           applyResetState(event.data.payload);
         } else if (event.data?.type === 'STATE_UPDATE' && event.data.payload) {
           applyIncomingState(event.data.payload);
+        } else if (event.data?.type === 'PARTICIPANT_JOINED' && event.data.payload) {
+          handleIncomingParticipantJoin(event.data.payload);
         } else if (event.data?.type === 'REQUEST_SYNC') {
           setStateInternal((current) => {
             if (isLocalAdminSession() && broadcastChannelRef.current) {
@@ -518,6 +664,15 @@ export function GameProvider({ children }: { children: ReactNode }) {
             }
             return current;
           });
+        } else if (event.data?.type === 'PRESENCE_PING' && event.data.payload) {
+          const dev = event.data.payload as ConnectedDevice;
+          if (dev?.deviceId) {
+            setConnectedDevices((prev) => {
+              const map = new Map(prev.map((d) => [d.deviceId, d]));
+              map.set(dev.deviceId, dev);
+              return Array.from(map.values());
+            });
+          }
         }
       };
 
@@ -541,13 +696,65 @@ export function GameProvider({ children }: { children: ReactNode }) {
       };
     }
 
-    // Supabase Realtime channel for cross-device sync
+    // Supabase Realtime channel for cross-device sync & presence
     let cleanupSb = () => {};
     if (supabase && isSupabaseConfigured) {
-      const sbChannel = supabase.channel('imposter_game_realtime_sync');
+      const myDeviceId = getOrCreateDeviceId();
+      const sbChannel = supabase.channel('imposter_game_realtime_sync', {
+        config: {
+          presence: {
+            key: myDeviceId,
+          },
+        },
+      });
       supabaseChannelRef.current = sbChannel;
 
+      const syncDevicesFromPresence = () => {
+        try {
+          const presenceState = sbChannel.presenceState();
+          const devMap = new Map<string, ConnectedDevice>();
+
+          // Always ensure current local device is included
+          const localMeta = getClientMetadata(pathname || undefined);
+          devMap.set(myDeviceId, {
+            deviceId: myDeviceId,
+            role: localMeta.role,
+            tableNumber: localMeta.tableNumber,
+            page: localMeta.page,
+            onlineAt: Date.now(),
+          });
+
+          Object.entries(presenceState).forEach(([devKey, presences]) => {
+            if (Array.isArray(presences) && presences.length > 0) {
+              const latest = presences[presences.length - 1] as unknown as Partial<ConnectedDevice>;
+              if (latest) {
+                devMap.set(devKey, {
+                  deviceId: devKey,
+                  role: (latest.role as ConnectedDevice['role']) || 'guest',
+                  tableNumber: latest.tableNumber ?? null,
+                  page: latest.page || '/',
+                  onlineAt: latest.onlineAt || Date.now(),
+                });
+              }
+            }
+          });
+
+          setConnectedDevices(Array.from(devMap.values()));
+        } catch {
+          // ignore
+        }
+      };
+
       sbChannel
+        .on('presence', { event: 'sync' }, () => {
+          syncDevicesFromPresence();
+        })
+        .on('presence', { event: 'join' }, () => {
+          syncDevicesFromPresence();
+        })
+        .on('presence', { event: 'leave' }, () => {
+          syncDevicesFromPresence();
+        })
         .on('broadcast', { event: 'STATE_RESET' }, ({ payload }) => {
           if (payload && typeof payload === 'object') {
             applyResetState(payload);
@@ -559,42 +766,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
           }
         })
         .on('broadcast', { event: 'PARTICIPANT_JOINED' }, ({ payload }) => {
-          if (!payload || typeof payload !== 'object') return;
-          const p = payload as { id?: string; teamNumber: number; deviceId?: string; playerName?: string; joinedAt?: number };
-          setStateInternal((current) => {
-            const devId = p.deviceId;
-            if (devId) {
-              const exists = current.participants.some((ep) => ep.deviceId === devId && ep.teamNumber === p.teamNumber);
-              if (exists) return current;
-              const filtered = current.participants.filter((ep) => ep.deviceId !== devId);
-              const count = filtered.filter((ep) => ep.teamNumber === p.teamNumber).length + 1;
-              const newPart: Participant = {
-                id: p.id || `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                teamNumber: p.teamNumber,
-                playerName: p.playerName || `Player ${count}`,
-                deviceId: devId,
-                joinedAt: p.joinedAt || Date.now(),
-              };
-              const next = { ...current, participants: [...filtered, newPart] };
-              if (isLocalAdminSession()) {
-                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
-              }
-              return next;
-            }
-            const count = current.participants.filter((ep) => ep.teamNumber === p.teamNumber).length + 1;
-            const newPart: Participant = {
-              id: p.id || `p_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              teamNumber: p.teamNumber,
-              playerName: p.playerName || `Player ${count}`,
-              deviceId: p.deviceId,
-              joinedAt: p.joinedAt || Date.now(),
-            };
-            const next = { ...current, participants: [...current.participants, newPart] };
-            if (isLocalAdminSession()) {
-              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
-            }
-            return next;
-          });
+          handleIncomingParticipantJoin(payload);
         })
         .on('broadcast', { event: 'CLUE_SUBMITTED' }, ({ payload }) => {
           if (!payload || typeof payload !== 'object') return;
@@ -652,7 +824,22 @@ export function GameProvider({ children }: { children: ReactNode }) {
             return current;
           });
         })
-        .subscribe();
+        .subscribe(async (status) => {
+          if (status === 'SUBSCRIBED') {
+            try {
+              const meta = getClientMetadata(pathname || undefined);
+              await sbChannel.track({
+                deviceId: myDeviceId,
+                role: meta.role,
+                tableNumber: meta.tableNumber,
+                page: meta.page,
+                onlineAt: Date.now(),
+              });
+            } catch {
+              // ignore
+            }
+          }
+        });
 
       cleanupSb = () => {
         if (supabase) {
@@ -694,24 +881,46 @@ export function GameProvider({ children }: { children: ReactNode }) {
         }
       });
 
-      // Load participants from Supabase database
+      // Load participants from Supabase database on mount
       loadParticipantsFromDatabase().then((res) => {
         if (res.success && res.data.length > 0) {
           setStateInternal((current) => {
-            // Only sync participants from database if a game is actively running in progress
-            if (!current.isGameRunning && current.currentRound === 0) {
-              return current;
-            }
             const existingDeviceIds = new Set(current.participants.map((p) => p.deviceId).filter(Boolean));
-            const toAdd = res.data.filter((p) => !p.deviceId || !existingDeviceIds.has(p.deviceId));
+            const existingIds = new Set(current.participants.map((p) => p.id));
+            const toAdd = res.data.filter((p) => !existingIds.has(p.id) && (!p.deviceId || !existingDeviceIds.has(p.deviceId)));
             if (toAdd.length === 0) return current;
-            return {
+            const next = {
               ...current,
               participants: [...current.participants, ...toAdd],
             };
+            if (isLocalAdminSession()) {
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+            }
+            return next;
           });
         }
       });
+
+      // Periodic participant sync from Supabase database during lobby / setup phase
+      const pollInterval = setInterval(() => {
+        if (typeof window === 'undefined' || !isLocalAdminSession()) return;
+        loadParticipantsFromDatabase().then((res) => {
+          if (res.success && res.data) {
+            setStateInternal((current) => {
+              if (current.isGameRunning || current.currentRound > 0) return current;
+              const existingDevIds = new Set(current.participants.map((p) => p.deviceId).filter(Boolean));
+              const toAdd = res.data.filter((p) => p.deviceId && !existingDevIds.has(p.deviceId));
+              if (toAdd.length === 0) return current;
+              const next = {
+                ...current,
+                participants: [...current.participants, ...toAdd],
+              };
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+              return next;
+            });
+          }
+        });
+      }, 4000);
 
       // Load votes from Supabase database
       loadVotesFromDatabase().then((res) => {
@@ -742,6 +951,12 @@ export function GameProvider({ children }: { children: ReactNode }) {
           applyIncomingState(res.stateJson);
         }
       });
+
+      return () => {
+        cleanup();
+        cleanupSb();
+        clearInterval(pollInterval);
+      };
     }
 
     return () => {
@@ -749,6 +964,37 @@ export function GameProvider({ children }: { children: ReactNode }) {
       cleanupSb();
     };
   }, []);
+
+  // Sync client presence to Supabase and BroadcastChannel on route/metadata change
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const myDeviceId = getOrCreateDeviceId();
+    const meta = getClientMetadata(pathname || undefined);
+    const selfDevice: ConnectedDevice = {
+      deviceId: myDeviceId,
+      role: meta.role,
+      tableNumber: meta.tableNumber,
+      page: meta.page,
+      onlineAt: Date.now(),
+    };
+
+    setConnectedDevices((prev) => {
+      const map = new Map(prev.map((d) => [d.deviceId, d]));
+      map.set(myDeviceId, selfDevice);
+      return Array.from(map.values());
+    });
+
+    if (supabaseChannelRef.current) {
+      supabaseChannelRef.current.track(selfDevice).catch(() => {});
+    }
+
+    if (broadcastChannelRef.current) {
+      broadcastChannelRef.current.postMessage({
+        type: 'PRESENCE_PING',
+        payload: selfDevice,
+      });
+    }
+  }, [pathname]);
 
   // Timer countdown ticker: computes locally from timestamp (ZERO WebSocket broadcasts per tick!)
   useEffect(() => {
@@ -789,6 +1035,19 @@ export function GameProvider({ children }: { children: ReactNode }) {
       try {
         sessionStorage.setItem('imposter_admin_logged_in', 'true');
       } catch {}
+      const devId = getOrCreateDeviceId();
+      const selfAdmin: ConnectedDevice = {
+        deviceId: devId,
+        role: 'admin',
+        tableNumber: null,
+        page: '/admin',
+        onlineAt: Date.now(),
+      };
+      supabaseChannelRef.current?.track(selfAdmin).catch(() => {});
+      broadcastChannelRef.current?.postMessage({
+        type: 'PRESENCE_PING',
+        payload: selfAdmin,
+      });
     }
     setStateInternal((s) => ({
       ...s,
@@ -803,6 +1062,19 @@ export function GameProvider({ children }: { children: ReactNode }) {
       try {
         sessionStorage.removeItem('imposter_admin_logged_in');
       } catch {}
+      const devId = getOrCreateDeviceId();
+      const selfGuest: ConnectedDevice = {
+        deviceId: devId,
+        role: 'guest',
+        tableNumber: null,
+        page: '/admin',
+        onlineAt: Date.now(),
+      };
+      supabaseChannelRef.current?.track(selfGuest).catch(() => {});
+      broadcastChannelRef.current?.postMessage({
+        type: 'PRESENCE_PING',
+        payload: selfGuest,
+      });
     }
     setStateInternal((s) => ({
       ...s,
@@ -960,7 +1232,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       }).catch(() => {});
     }
 
-    // 2. Broadcast lightweight PARTICIPANT_JOINED event (avoids full state broadcast storm)
+    // 2. Broadcast lightweight PARTICIPANT_JOINED event via Supabase
     if (supabaseChannelRef.current) {
       supabaseChannelRef.current.send({
         type: 'broadcast',
@@ -975,8 +1247,21 @@ export function GameProvider({ children }: { children: ReactNode }) {
       });
     }
 
+    // Broadcast PARTICIPANT_JOINED via BroadcastChannel for same-browser tabs
+    broadcastChannelRef.current?.postMessage({
+      type: 'PARTICIPANT_JOINED',
+      payload: {
+        id: participantId,
+        teamNumber,
+        playerName: participantName,
+        deviceId: devId,
+        joinedAt: Date.now(),
+      },
+    });
+
     // 3. Update local state
     setStateInternal((s) => {
+      let updatedParticipants: Participant[];
       if (devId) {
         const existingDevice = s.participants.find(
           (p) => p.deviceId === devId && p.teamNumber === teamNumber
@@ -992,27 +1277,54 @@ export function GameProvider({ children }: { children: ReactNode }) {
           joinedAt: Date.now(),
           deviceId: devId,
         };
-        const next = { ...s, participants: [...filtered, updatedParticipant] };
-        if (isLocalAdminSession()) {
-          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
-        }
-        return next;
+        updatedParticipants = [...filtered, updatedParticipant];
+      } else {
+        const count = s.participants.filter((p) => p.teamNumber === teamNumber).length + 1;
+        const newParticipant: Participant = {
+          id: participantId,
+          teamNumber,
+          playerName: participantName || `Player ${count}`,
+          joinedAt: Date.now(),
+          deviceId: devId,
+        };
+        updatedParticipants = [...s.participants, newParticipant];
       }
 
-      const count = s.participants.filter((p) => p.teamNumber === teamNumber).length + 1;
-      const newParticipant: Participant = {
-        id: participantId,
-        teamNumber,
-        playerName: participantName || `Player ${count}`,
-        joinedAt: Date.now(),
-        deviceId: devId,
-      };
-      const next = { ...s, participants: [...s.participants, newParticipant] };
+      const next = { ...s, participants: updatedParticipants, updatedAt: Date.now() };
       if (isLocalAdminSession()) {
         try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+        broadcastChannelRef.current?.postMessage({ type: 'STATE_UPDATE', payload: next });
+        if (supabaseChannelRef.current) {
+          supabaseChannelRef.current.send({
+            type: 'broadcast',
+            event: 'STATE_UPDATE',
+            payload: next,
+          });
+        }
       }
       return next;
     });
+
+    if (typeof window !== 'undefined') {
+      const myDevId = devId || getOrCreateDeviceId();
+      const selfPart: ConnectedDevice = {
+        deviceId: myDevId,
+        role: 'participant',
+        tableNumber: teamNumber,
+        page: '/participants',
+        onlineAt: Date.now(),
+      };
+      supabaseChannelRef.current?.track(selfPart).catch(() => {});
+      broadcastChannelRef.current?.postMessage({
+        type: 'PRESENCE_PING',
+        payload: selfPart,
+      });
+      setConnectedDevices((prev) => {
+        const map = new Map(prev.map((d) => [d.deviceId, d]));
+        map.set(myDevId, selfPart);
+        return Array.from(map.values());
+      });
+    }
 
     return true;
   };
@@ -1041,6 +1353,19 @@ export function GameProvider({ children }: { children: ReactNode }) {
       playerName: newParticipant.playerName,
     }).catch(() => {});
 
+    const simDevice: ConnectedDevice = {
+      deviceId: simDevId,
+      role: 'participant',
+      tableNumber: teamNumber,
+      page: '/participants',
+      onlineAt: Date.now(),
+    };
+    setConnectedDevices((prev) => {
+      const map = new Map(prev.map((d) => [d.deviceId, d]));
+      map.set(simDevId, simDevice);
+      return Array.from(map.values());
+    });
+
     updateAndBroadcast((s) => ({
       ...s,
       participants: [...s.participants, newParticipant],
@@ -1049,6 +1374,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   const clearParticipants = () => {
     clearAllParticipantsFromDatabase().catch(() => {});
+    setConnectedDevices((prev) => prev.filter((d) => !d.deviceId.startsWith('sim_')));
     updateAndBroadcast((s) => ({
       ...s,
       participants: [],
@@ -1588,21 +1914,38 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   const requestSync = useCallback(() => {
     if (typeof window !== 'undefined') {
+      const myDeviceId = getOrCreateDeviceId();
+      const meta = getClientMetadata(pathname || undefined);
+      const selfDevice: ConnectedDevice = {
+        deviceId: myDeviceId,
+        role: meta.role,
+        tableNumber: meta.tableNumber,
+        page: meta.page,
+        onlineAt: Date.now(),
+      };
+
       broadcastChannelRef.current?.postMessage({ type: 'REQUEST_SYNC' });
+      broadcastChannelRef.current?.postMessage({
+        type: 'PRESENCE_PING',
+        payload: selfDevice,
+      });
+
       if (supabaseChannelRef.current) {
         supabaseChannelRef.current.send({
           type: 'broadcast',
           event: 'REQUEST_SYNC',
           payload: {},
         });
+        supabaseChannelRef.current.track(selfDevice).catch(() => {});
       }
     }
-  }, []);
+  }, [pathname]);
 
   return (
     <GameContext.Provider
       value={{
         state,
+        connectedDevices,
         loginAdmin,
         logoutAdmin,
         setNumTeams,

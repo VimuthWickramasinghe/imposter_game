@@ -12,6 +12,7 @@ import {
   SUPABASE_SQL_SCHEMA,
 } from '@/lib/supabase';
 import { downloadTeamSlipsPdf } from '@/lib/pdfGenerator';
+import type { ConnectedDevice } from '@/store/gameStore';
 
 type AdminTab = 'setup' | 'planner' | 'startup' | 'live';
 
@@ -146,6 +147,300 @@ function SqlSchemaModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => v
           >
             Close
           </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Connected Devices Modal ──────────────────────────────────────────────────
+
+function ConnectedDevicesModal({
+  isOpen,
+  onClose,
+  devices,
+  onRefresh,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  devices: ConnectedDevice[];
+  onRefresh: () => void;
+}) {
+  const [filterRole, setFilterRole] = useState<'all' | 'participant' | 'display' | 'admin' | 'guest'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
+  if (!isOpen) return null;
+
+  const totalCount = devices.length;
+  const participantCount = devices.filter((d) => d.role === 'participant').length;
+  const displayCount = devices.filter((d) => d.role === 'display').length;
+  const adminCount = devices.filter((d) => d.role === 'admin').length;
+  const guestCount = devices.filter((d) => d.role === 'guest').length;
+
+  const filteredDevices = devices.filter((d) => {
+    if (filterRole !== 'all' && d.role !== filterRole) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase().trim();
+      const matchTable = d.tableNumber !== undefined && d.tableNumber !== null && String(d.tableNumber).includes(q);
+      const matchId = d.deviceId.toLowerCase().includes(q);
+      const matchPage = d.page.toLowerCase().includes(q);
+      const matchRole = d.role.toLowerCase().includes(q);
+      return matchTable || matchId || matchPage || matchRole;
+    }
+    return true;
+  });
+
+  const handleCopy = (id: string) => {
+    navigator.clipboard.writeText(id);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleRefreshClick = () => {
+    setIsRefreshing(true);
+    onRefresh();
+    setTimeout(() => setIsRefreshing(false), 800);
+  };
+
+  const formatUptime = (onlineAt: number) => {
+    const diffSec = Math.max(0, Math.floor((Date.now() - onlineAt) / 1000));
+    if (diffSec < 60) return `${diffSec}s ago`;
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    return `${Math.floor(diffMin / 60)}h ago`;
+  };
+
+  const getRoleBadge = (role: ConnectedDevice['role'], tableNumber?: number | null) => {
+    switch (role) {
+      case 'participant':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-green-50 text-green-700 border border-green-200">
+            <span>📱</span> Table {tableNumber ?? '?'}
+          </span>
+        );
+      case 'display':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200">
+            <span>📺</span> Projector Display
+          </span>
+        );
+      case 'admin':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-purple-50 text-purple-700 border border-purple-200">
+            <span>💻</span> Admin Console
+          </span>
+        );
+      default:
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-gray-100 text-gray-700 border border-gray-200">
+            <span>🌐</span> Lobby / Visitor
+          </span>
+        );
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div className="bg-white border border-gray-200 rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl relative flex flex-col max-h-[90vh] animate-in fade-in duration-150">
+        {/* Header */}
+        <div className="flex items-start justify-between pb-4 border-b border-gray-100">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="relative flex h-3 w-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+              </span>
+              <h3 className="text-base sm:text-lg font-bold text-gray-900">Connected Hardware &amp; Devices</h3>
+            </div>
+            <p className="text-xs text-gray-500 mt-1">
+              Live socket presence via Supabase Realtime across participant phones, projector screens, and admin laptops.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-700 text-2xl font-bold p-1 leading-none rounded-lg hover:bg-gray-100 transition cursor-pointer"
+          >
+            ×
+          </button>
+        </div>
+
+        {/* Metrics Row */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-4 pb-3">
+          <div className="bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-center">
+            <span className="block text-[10px] uppercase font-bold text-gray-400">Total Online</span>
+            <span className="text-lg font-black text-gray-900">{totalCount}</span>
+          </div>
+          <div className="bg-green-50/60 border border-green-200 rounded-xl p-2.5 text-center">
+            <span className="block text-[10px] uppercase font-bold text-green-700">Players</span>
+            <span className="text-lg font-black text-green-800">{participantCount}</span>
+          </div>
+          <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-2.5 text-center">
+            <span className="block text-[10px] uppercase font-bold text-amber-700">Displays</span>
+            <span className="text-lg font-black text-amber-800">{displayCount}</span>
+          </div>
+          <div className="bg-purple-50/60 border border-purple-200 rounded-xl p-2.5 text-center">
+            <span className="block text-[10px] uppercase font-bold text-purple-700">Admins</span>
+            <span className="text-lg font-black text-purple-800">{adminCount}</span>
+          </div>
+          <div className="bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-center col-span-2 sm:col-span-1">
+            <span className="block text-[10px] uppercase font-bold text-gray-500">Guests</span>
+            <span className="text-lg font-black text-gray-700">{guestCount}</span>
+          </div>
+        </div>
+
+        {/* Filters and Search Bar */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 py-3 border-y border-gray-100">
+          <div className="flex items-center gap-1 overflow-x-auto pb-1 sm:pb-0 text-xs">
+            <button
+              type="button"
+              onClick={() => setFilterRole('all')}
+              className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap cursor-pointer ${
+                filterRole === 'all'
+                  ? 'bg-gray-900 text-white'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              All ({totalCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterRole('participant')}
+              className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap cursor-pointer ${
+                filterRole === 'participant'
+                  ? 'bg-green-700 text-white'
+                  : 'bg-green-50 text-green-700 hover:bg-green-100'
+              }`}
+            >
+              📱 Players ({participantCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterRole('display')}
+              className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap cursor-pointer ${
+                filterRole === 'display'
+                  ? 'bg-amber-700 text-white'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              📺 Displays ({displayCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterRole('admin')}
+              className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap cursor-pointer ${
+                filterRole === 'admin'
+                  ? 'bg-purple-700 text-white'
+                  : 'bg-purple-50 text-purple-700 hover:bg-purple-100'
+              }`}
+            >
+              💻 Admins ({adminCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterRole('guest')}
+              className={`px-2.5 py-1 rounded-lg font-bold transition whitespace-nowrap cursor-pointer ${
+                filterRole === 'guest'
+                  ? 'bg-gray-700 text-white'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              🌐 Guests ({guestCount})
+            </button>
+          </div>
+
+          <div className="relative">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search table, ID or page..."
+              className="w-full sm:w-48 text-xs border border-gray-200 rounded-lg px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-gray-900 bg-gray-50/50"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1.5 text-gray-400 hover:text-gray-600 text-xs font-bold cursor-pointer"
+              >
+                ×
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Devices Scroll Area */}
+        <div className="overflow-y-auto flex-1 my-3 pr-1 space-y-2 max-h-72">
+          {filteredDevices.length === 0 ? (
+            <div className="text-center py-8 text-gray-400 text-xs bg-gray-50/60 rounded-xl border border-dashed border-gray-200">
+              No devices found matching current filter or search criteria.
+            </div>
+          ) : (
+            filteredDevices.map((dev) => (
+              <div
+                key={dev.deviceId}
+                className="border border-gray-200 hover:border-gray-300 rounded-xl p-3 bg-white hover:bg-gray-50/60 transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" title="Connected &amp; Active" />
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {getRoleBadge(dev.role, dev.tableNumber)}
+                      <span className="font-mono text-[11px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">
+                        {dev.deviceId.length > 16 ? `${dev.deviceId.slice(0, 14)}...` : dev.deviceId}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(dev.deviceId)}
+                        className="text-[10px] text-gray-400 hover:text-gray-700 cursor-pointer"
+                        title="Copy full Device ID"
+                      >
+                        {copiedId === dev.deviceId ? 'Copied ✓' : '📋'}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-gray-400 mt-0.5">
+                      Route: <span className="font-mono text-gray-600 font-medium">{dev.page || '/'}</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex sm:flex-col items-center sm:items-end justify-between w-full sm:w-auto text-xs shrink-0">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Active
+                  </span>
+                  <span className="text-[10px] text-gray-400 mt-0.5">
+                    {formatUptime(dev.onlineAt)}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="pt-3 border-t border-gray-100 flex items-center justify-between gap-3 text-xs">
+          <p className="text-[11px] text-gray-400 hidden sm:block">
+            Sockets automatically disconnect within seconds of tab closing.
+          </p>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={handleRefreshClick}
+              disabled={isRefreshing}
+              className="bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-semibold px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1"
+            >
+              <span>{isRefreshing ? '⟳ Refreshing...' : '⟳ Ping Sockets'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold px-4 py-1.5 rounded-lg transition cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -902,8 +1197,9 @@ function RoundPlannerTab() {
 // ─── TAB 3: Game Startup & Live Monitoring ───────────────────────────────────
 
 function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
-  const { state, simulateParticipantJoin, clearParticipants, startGameWithActiveTeams } = useGame();
+  const { state, simulateParticipantJoin, clearParticipants, removeParticipant, startGameWithActiveTeams, connectedDevices, requestSync } = useGame();
   const [errorMsg, setErrorMsg] = useState('');
+  const [showDevicesModal, setShowDevicesModal] = useState(false);
 
   // Map participant presence to teamNumber
   const loggedInTeamNumbers = new Set(state.participants.map((p) => p.teamNumber));
@@ -932,7 +1228,15 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
               Monitor teams logging in live. Teams without logged-in members will be eliminated when you start.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={requestSync}
+              className="text-xs text-gray-700 hover:text-black px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 font-medium transition cursor-pointer flex items-center gap-1.5 shadow-2xs"
+              title="Force sync state and participants across cloud and tabs"
+            >
+              <span>🔄</span> Sync Cloud
+            </button>
             {state.participants.length > 0 && (
               <button
                 type="button"
@@ -987,6 +1291,89 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
         </div>
       </div>
 
+      {/* Connected Devices & Hardware Telemetry Widget */}
+      <div className="bg-gradient-to-r from-emerald-50/70 via-teal-50/40 to-cyan-50/50 border border-emerald-200/90 rounded-2xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-emerald-100">
+          <div className="flex items-center gap-2.5">
+            <span className="relative flex h-3 w-3">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+            </span>
+            <div>
+              <h3 className="text-sm font-bold text-emerald-950">Live Connected Hardware &amp; Devices ({connectedDevices.length})</h3>
+              <p className="text-[11px] text-emerald-800/80">
+                Real-time socket presence across phones, projector displays, and consoles.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowDevicesModal(true)}
+            className="text-xs font-bold text-emerald-900 bg-white hover:bg-emerald-50 border border-emerald-300 px-3 py-1.5 rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <span>Inspect All Devices ({connectedDevices.length})</span>
+            <span>↗</span>
+          </button>
+        </div>
+
+        {/* Telemetry Breakdown */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="bg-white/90 border border-emerald-100 rounded-xl p-3 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold uppercase text-emerald-700">Total Sockets</span>
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            </div>
+            <p className="text-xl font-black text-emerald-950 mt-1">{connectedDevices.length}</p>
+            <p className="text-[10px] text-emerald-700 font-medium">Physical devices</p>
+          </div>
+          <div className="bg-white/90 border border-emerald-100 rounded-xl p-3 shadow-2xs">
+            <span className="text-[10px] font-bold uppercase text-gray-500">Player Phones</span>
+            <p className="text-xl font-black text-gray-900 mt-1">
+              {connectedDevices.filter((d) => d.role === 'participant').length}
+            </p>
+            <p className="text-[10px] text-gray-500 font-medium">At checked-in tables</p>
+          </div>
+          <div className="bg-white/90 border border-emerald-100 rounded-xl p-3 shadow-2xs">
+            <span className="text-[10px] font-bold uppercase text-gray-500">Projector Displays</span>
+            <p className="text-xl font-black text-gray-900 mt-1">
+              {connectedDevices.filter((d) => d.role === 'display').length}
+            </p>
+            <p className="text-[10px] text-gray-500 font-medium">Hall display screens</p>
+          </div>
+          <div className="bg-white/90 border border-emerald-100 rounded-xl p-3 shadow-2xs">
+            <span className="text-[10px] font-bold uppercase text-gray-500">Admin Panels</span>
+            <p className="text-xl font-black text-gray-900 mt-1">
+              {connectedDevices.filter((d) => d.role === 'admin').length}
+            </p>
+            <p className="text-[10px] text-gray-500 font-medium">Host control consoles</p>
+          </div>
+        </div>
+
+        {/* Active Tables Presence Pills */}
+        <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+          <span className="text-[11px] font-bold text-emerald-900 mr-1">Active Table Devices:</span>
+          {Array.from(new Set(connectedDevices.filter((d) => d.role === 'participant' && d.tableNumber).map((d) => d.tableNumber!)))
+            .sort((a, b) => a - b)
+            .map((tableNum) => {
+              const devCount = connectedDevices.filter((d) => d.role === 'participant' && d.tableNumber === tableNum).length;
+              return (
+                <span
+                  key={tableNum}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white text-emerald-900 border border-emerald-200 shadow-2xs"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  Table {tableNum} ({devCount} {devCount === 1 ? 'device' : 'devices'})
+                </span>
+              );
+            })}
+          {connectedDevices.filter((d) => d.role === 'participant').length === 0 && (
+            <span className="text-[11px] text-emerald-800/70 italic">
+              No participant devices detected yet. Sockets update live as participants open their phones.
+            </span>
+          )}
+        </div>
+      </div>
+
       {/* Teams Live Status Cards */}
       <div className="bg-white border border-gray-200 rounded-2xl p-5 shadow-xs">
         <h3 className="text-sm font-bold text-gray-900 mb-3">Live Team Status</h3>
@@ -1006,7 +1393,7 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
                     <span
-                      className={`w-7 h-7 rounded-lg text-white font-bold text-xs flex items-center justify-center ${isLogged ? 'bg-green-600' : 'bg-gray-400'
+                      className={`w-7 h-7 rounded-lg text-white font-bold text-xs flex items-center justify-center ${isLogged ? 'bg-green-600 shadow-2xs' : 'bg-gray-400'
                         }`}
                     >
                       {team.teamNumber}
@@ -1017,12 +1404,63 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
                     </div>
                   </div>
                   <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isLogged ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-600'
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1 ${isLogged ? 'bg-green-100 text-green-700 border border-green-200' : 'bg-gray-200 text-gray-600'
                       }`}
                   >
+                    {isLogged && <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />}
                     {isLogged ? `${teamParticipants.length} Joined` : 'Empty'}
                   </span>
                 </div>
+
+                {/* Visual list of who has logged in for this table */}
+                {isLogged ? (
+                  <div className="my-2.5 pt-2 border-t border-green-200/70 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-bold text-green-900 uppercase tracking-wider">
+                      <span>Logged-in Members ({teamParticipants.length}):</span>
+                      <span className="text-[9px] text-green-700 font-mono">Table #{team.teamNumber}</span>
+                    </div>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                      {teamParticipants.map((p, pIdx) => {
+                        const timeStr = p.joinedAt ? new Date(p.joinedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Joined';
+                        return (
+                          <div
+                            key={p.id || pIdx}
+                            className="flex items-center justify-between bg-white border border-green-200/90 rounded-lg px-2.5 py-1.5 text-xs shadow-2xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-5 h-5 rounded-full bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center shrink-0 shadow-2xs">
+                                {pIdx + 1}
+                              </span>
+                              <div className="min-w-0">
+                                <p className="font-extrabold text-gray-900 text-xs truncate">
+                                  {p.playerName || `Member ${pIdx + 1}`}
+                                </p>
+                                <div className="flex items-center gap-1.5 text-[9px] text-gray-500 font-mono">
+                                  <span>📱 {p.deviceId ? p.deviceId.slice(0, 11) + '...' : 'Device'}</span>
+                                  <span>•</span>
+                                  <span>{timeStr}</span>
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeParticipant(p.id)}
+                              className="text-gray-400 hover:text-red-600 p-1 rounded hover:bg-red-50 transition cursor-pointer shrink-0 ml-1"
+                              title={`Remove ${p.playerName} from Table ${team.teamNumber}`}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="my-2.5 pt-2 border-t border-gray-100 flex items-center gap-1.5 text-[11px] text-gray-400 italic">
+                    <span className="w-1.5 h-1.5 rounded-full bg-gray-300"></span>
+                    <span>No members logged in yet</span>
+                  </div>
+                )}
 
                 <div className="pt-2 border-t border-gray-100 flex items-center justify-between">
                   <span className={`text-[11px] font-medium ${isLogged ? 'text-green-700 font-bold' : 'text-amber-600'}`}>
@@ -1041,6 +1479,16 @@ function GameStartupTab({ onGameStarted }: { onGameStarted: () => void }) {
           })}
         </div>
       </div>
+
+      {/* Connected Devices Detail Modal */}
+      {showDevicesModal && (
+        <ConnectedDevicesModal
+          isOpen={showDevicesModal}
+          onClose={() => setShowDevicesModal(false)}
+          devices={connectedDevices}
+          onRefresh={requestSync}
+        />
+      )}
     </div>
   );
 }
@@ -1056,6 +1504,7 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
     revealRoundResults,
     advanceToNextRound,
     revealWinnerAndFinish,
+    connectedDevices,
   } = useGame();
 
   const [wordVisible, setWordVisible] = useState(false);
@@ -1093,9 +1542,15 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
               <h2 className="text-base font-bold text-gray-900">
                 Live Round {state.currentRound} of {state.totalRounds}
               </h2>
-              <span className="text-[11px] font-semibold uppercase px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
-                Phase: {state.phase}
-              </span>
+              <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                <span className="text-[11px] font-semibold uppercase px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                  Phase: {state.phase}
+                </span>
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                  {connectedDevices.length} Online ({connectedDevices.filter((d) => d.role === 'participant').length} Players)
+                </span>
+              </div>
             </div>
           </div>
 
@@ -1776,8 +2231,9 @@ function LiveStatusTab({ onResetGame }: { onResetGame: () => void }) {
 
 export default function AdminPage() {
   const router = useRouter();
-  const { state, resetGameProgress } = useGame();
+  const { state, resetGameProgress, connectedDevices, requestSync } = useGame();
   const [activeTab, setActiveTab] = useState<AdminTab>(state.isGameRunning ? 'live' : 'setup');
+  const [devicesModalOpen, setDevicesModalOpen] = useState(false);
 
   // Auto-switch to Live tab if game is running
   useEffect(() => {
@@ -1836,6 +2292,23 @@ export default function AdminPage() {
             <span className="w-1.5 h-1.5 rounded-full bg-red-600" /> Game In Progress
           </span>
         )}
+
+        {/* Connected Devices Live Indicator */}
+        <button
+          type="button"
+          onClick={() => setDevicesModalOpen(true)}
+          className="flex items-center gap-1.5 sm:gap-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-semibold px-2.5 sm:px-3 py-1 rounded-full transition shadow-xs cursor-pointer group"
+          title="Click to view all live connected devices"
+        >
+          <span className="relative flex h-2 w-2">
+            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+            <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+          </span>
+          <span className="font-bold">{connectedDevices.length} Online</span>
+          <span className="text-[9px] bg-emerald-200/80 text-emerald-950 font-bold px-1.5 py-0.2 rounded group-hover:bg-emerald-300 transition hidden sm:inline">
+            Devices ↗
+          </span>
+        </button>
 
         <div className="ml-auto flex items-center gap-2 sm:gap-3">
           <button
@@ -1899,6 +2372,16 @@ export default function AdminPage() {
         {activeTab === 'startup' && <GameStartupTab onGameStarted={handleGameStartupCompleted} />}
         {activeTab === 'live' && <LiveStatusTab onResetGame={handleGameReset} />}
       </div>
+
+      {/* Connected Devices Detail Modal */}
+      {devicesModalOpen && (
+        <ConnectedDevicesModal
+          isOpen={devicesModalOpen}
+          onClose={() => setDevicesModalOpen(false)}
+          devices={connectedDevices}
+          onRefresh={requestSync}
+        />
+      )}
     </div>
   );
 }
