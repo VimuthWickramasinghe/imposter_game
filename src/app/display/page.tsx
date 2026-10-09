@@ -66,7 +66,8 @@ function playVictoryFanfare(audioCtx: AudioContext | null) {
 export default function DisplayPage() {
     const { state, requestSync } = useGame();
     const [isFullscreen, setIsFullscreen] = useState(false);
-    const [selectedCollectionTab, setSelectedCollectionTab] = useState<number>(state.currentCollection || 1);
+    const [selectedCollectionTab, setSelectedCollectionTab] = useState<number | "all">("all");
+    const [cluesViewMode, setCluesViewMode] = useState<"cards" | "table">("cards");
     const [loginUrl, setLoginUrl] = useState<string>("https://imposter.keyblocks.org");
 
     useEffect(() => {
@@ -109,12 +110,12 @@ export default function DisplayPage() {
         return audioCtxRef.current;
     }, []);
 
-    // Sync selected collection tab with active collection
+    // Sync selected collection tab with active collection only if a single collection was manually picked
     useEffect(() => {
-        if (state.currentCollection) {
+        if (state.currentCollection && selectedCollectionTab !== "all") {
             setSelectedCollectionTab(state.currentCollection);
         }
-    }, [state.currentCollection]);
+    }, [state.currentCollection, selectedCollectionTab]);
 
     // Fullscreen toggle
     const toggleFullscreen = () => {
@@ -625,9 +626,9 @@ export default function DisplayPage() {
                                         <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
                                         {
                                             state.submissions.filter(
-                                                (s) => s.roundNumber === state.currentRound && s.collectionNumber === selectedCollectionTab
+                                                (s) => s.roundNumber === state.currentRound && s.collectionNumber === state.currentCollection
                                             ).length
-                                        } Submitted (Light Cards)
+                                        } / {activeTeams.length} Submitted Col {state.currentCollection}
                                     </span>
                                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-950/80 text-slate-400 text-xs font-bold border border-slate-800">
                                         <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
@@ -636,265 +637,451 @@ export default function DisplayPage() {
                                                 0,
                                                 activeTeams.length -
                                                     state.submissions.filter(
-                                                        (s) => s.roundNumber === state.currentRound && s.collectionNumber === selectedCollectionTab
+                                                        (s) => s.roundNumber === state.currentRound && s.collectionNumber === state.currentCollection
                                                     ).length
                                             )
-                                        } Thinking (Dark Cards)
+                                        } Thinking
                                     </span>
                                 </div>
                             </div>
 
-                            {/* Collection Selector Tabs for display view */}
-                            <div className="flex items-center gap-1.5 bg-slate-950/80 p-1.5 rounded-2xl border border-slate-800">
-                                {[1, 2, 3].map((num) => {
-                                    const isCurrent = state.currentCollection === num;
-                                    const isSelected = selectedCollectionTab === num;
-                                    const count = state.submissions.filter(
-                                        (s) => s.roundNumber === state.currentRound && s.collectionNumber === num
-                                    ).length;
+                            {/* View Mode Toggle + Collection Tabs */}
+                            <div className="flex flex-col sm:flex-row items-center gap-3">
+                                {/* View Mode Toggle */}
+                                <div className="flex items-center bg-slate-950/90 p-1 rounded-2xl border border-slate-800">
+                                    <button
+                                        type="button"
+                                        onClick={() => setCluesViewMode("cards")}
+                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                                            cluesViewMode === "cards"
+                                                ? "bg-amber-400 text-slate-950 font-black shadow-sm"
+                                                : "text-slate-400 hover:text-white"
+                                        }`}
+                                        title="Cards Grid View"
+                                    >
+                                        <span>🎴</span>
+                                        <span>Cards</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setCluesViewMode("table")}
+                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                                            cluesViewMode === "table"
+                                                ? "bg-amber-400 text-slate-950 font-black shadow-sm"
+                                                : "text-slate-400 hover:text-white"
+                                        }`}
+                                        title="Matrix Table View"
+                                    >
+                                        <span>📊</span>
+                                        <span>Matrix</span>
+                                    </button>
+                                </div>
 
-                                    return (
-                                        <button
-                                            key={num}
-                                            type="button"
-                                            onClick={() => setSelectedCollectionTab(num)}
-                                            className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${isSelected
-                                                    ? "bg-purple-600 text-white shadow-md font-black"
-                                                    : "text-slate-400 hover:text-white hover:bg-slate-800"
+                                {/* Collection Filter Tabs */}
+                                <div className="flex items-center gap-1 bg-slate-950/80 p-1.5 rounded-2xl border border-slate-800">
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedCollectionTab("all")}
+                                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                                            selectedCollectionTab === "all"
+                                                ? "bg-purple-600 text-white shadow-md font-black"
+                                                : "text-slate-400 hover:text-white hover:bg-slate-800"
+                                        }`}
+                                    >
+                                        <span>🌟 All Collections</span>
+                                    </button>
+                                    {[1, 2, 3].map((num) => {
+                                        const isCurrent = state.currentCollection === num;
+                                        const isSelected = selectedCollectionTab === num;
+                                        const count = state.submissions.filter(
+                                            (s) => s.roundNumber === state.currentRound && s.collectionNumber === num
+                                        ).length;
+
+                                        return (
+                                            <button
+                                                key={num}
+                                                type="button"
+                                                onClick={() => setSelectedCollectionTab(num)}
+                                                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                                                    isSelected
+                                                        ? "bg-purple-600 text-white shadow-md font-black"
+                                                        : "text-slate-400 hover:text-white hover:bg-slate-800"
                                                 }`}
-                                        >
-                                            <span>Collection {num}</span>
-                                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${isCurrent ? "bg-amber-400 text-slate-950 font-black" : "bg-slate-800 text-slate-300"
+                                            >
+                                                <span>Col {num}</span>
+                                                <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                                                    isCurrent ? "bg-amber-400 text-slate-950 font-black" : "bg-slate-800 text-slate-300"
                                                 }`}>
-                                                {count}/{activeTeams.length}
-                                            </span>
-                                        </button>
-                                    );
-                                })}
+                                                    {count}/{activeTeams.length}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
                             </div>
                         </div>
 
-                        {/* Team Clues Grid (NO IMPOSTER REVEALED!) */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                            {activeTeams.map((team) => {
-                                const sub1 = state.submissions.find(
-                                    (s) =>
-                                        s.teamNumber === team.id &&
-                                        s.roundNumber === state.currentRound &&
-                                        s.collectionNumber === 1
-                                );
-                                const sub2 = state.submissions.find(
-                                    (s) =>
-                                        s.teamNumber === team.id &&
-                                        s.roundNumber === state.currentRound &&
-                                        s.collectionNumber === 2
-                                );
-                                const sub3 = state.submissions.find(
-                                    (s) =>
-                                        s.teamNumber === team.id &&
-                                        s.roundNumber === state.currentRound &&
-                                        s.collectionNumber === 3
-                                );
+                        {/* View Mode: Cards View */}
+                        {cluesViewMode === "cards" && (
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                {activeTeams.map((team) => {
+                                    const sub1 = state.submissions.find(
+                                        (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 1
+                                    );
+                                    const sub2 = state.submissions.find(
+                                        (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 2
+                                    );
+                                    const sub3 = state.submissions.find(
+                                        (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 3
+                                    );
 
-                                const currentSub =
-                                    selectedCollectionTab === 1 ? sub1 :
-                                    selectedCollectionTab === 2 ? sub2 : sub3;
+                                    // Check submission for active collection
+                                    const activeSub =
+                                        state.currentCollection === 1 ? sub1 :
+                                        state.currentCollection === 2 ? sub2 : sub3;
 
-                                const hasSubmitted = Boolean(currentSub);
+                                    const hasActiveSubmitted = Boolean(activeSub);
+                                    const totalSubmissions = (sub1 ? 1 : 0) + (sub2 ? 1 : 0) + (sub3 ? 1 : 0);
 
-                                return hasSubmitted ? (
-                                    <div
-                                        key={team.id}
-                                        className="p-5 rounded-3xl border-2 transition-all duration-300 transform bg-white border-emerald-400 shadow-xl shadow-emerald-500/10 text-slate-900"
-                                    >
-                                        {/* Card Header */}
-                                        <div className="flex items-center justify-between pb-3 mb-3.5 border-b border-slate-200">
-                                            <div className="flex items-center gap-2.5">
-                                                <span className="w-8 h-8 rounded-xl bg-amber-400 text-slate-950 font-black text-sm flex items-center justify-center shadow-sm">
-                                                    {team.id}
-                                                </span>
-                                                <div>
-                                                    <span className="font-extrabold text-base text-slate-900 block leading-tight">
-                                                        {team.name}
+                                    return (
+                                        <div
+                                            key={team.id}
+                                            className={`p-5 rounded-3xl border-2 transition-all duration-300 transform shadow-xl ${
+                                                hasActiveSubmitted
+                                                    ? "bg-white border-emerald-400 shadow-emerald-500/10 text-slate-900"
+                                                    : "bg-slate-900/90 border-slate-700/80 text-white shadow-slate-950/40"
+                                            }`}
+                                        >
+                                            {/* Card Header */}
+                                            <div className={`flex items-center justify-between pb-3 mb-3 border-b ${
+                                                hasActiveSubmitted ? "border-slate-200" : "border-slate-800"
+                                            }`}>
+                                                <div className="flex items-center gap-2.5">
+                                                    <span className={`w-8 h-8 rounded-xl font-black text-sm flex items-center justify-center shadow-sm ${
+                                                        hasActiveSubmitted
+                                                            ? "bg-amber-400 text-slate-950"
+                                                            : "bg-slate-800 text-amber-400 border border-slate-700"
+                                                    }`}>
+                                                        {team.id}
                                                     </span>
-                                                    <span className="text-[10px] font-mono text-slate-500">
-                                                        Table #{team.id}
+                                                    <div>
+                                                        <span className={`font-extrabold text-base block leading-tight ${
+                                                            hasActiveSubmitted ? "text-slate-900" : "text-white"
+                                                        }`}>
+                                                            {team.name}
+                                                        </span>
+                                                        <span className="text-[10px] font-mono text-slate-500">
+                                                            Table #{team.id}
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                <div className="flex items-center gap-1.5">
+                                                    <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                                                        hasActiveSubmitted
+                                                            ? "bg-purple-100 text-purple-800"
+                                                            : "bg-slate-800 text-purple-300 border border-slate-700"
+                                                    }`}>
+                                                        {totalSubmissions}/3 Clues
+                                                    </span>
+                                                    <span className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border flex items-center gap-1 ${
+                                                        hasActiveSubmitted
+                                                            ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                                                            : "bg-amber-500/20 text-amber-400 border-amber-500/30 animate-pulse"
+                                                    }`}>
+                                                        {hasActiveSubmitted ? `✓ Col ${state.currentCollection}` : "⏳ Thinking"}
                                                     </span>
                                                 </div>
                                             </div>
-                                            <span className="text-[11px] font-extrabold px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1 shadow-sm">
-                                                <span>✓</span> Submitted
-                                            </span>
-                                        </div>
 
-                                        {/* Previous Collections if in Col 2 or 3 */}
-                                        {selectedCollectionTab === 2 && (
-                                            <div className="p-3 rounded-2xl border mb-3 text-xs bg-slate-100/90 border-slate-200 text-slate-800">
-                                                <div className="flex items-center justify-between text-[10px] font-mono mb-1">
-                                                    <span className="font-black uppercase tracking-wider text-purple-700">
-                                                        Collection 1 (Previous Clue)
-                                                    </span>
-                                                    {sub1?.timeFormatted && (
-                                                        <span className="text-slate-500">{sub1.timeFormatted}</span>
-                                                    )}
-                                                </div>
-                                                {sub1 ? (
-                                                    <p className="font-mono text-base font-black text-purple-950 tracking-wide">
-                                                        &quot;{sub1.answer}&quot;
-                                                    </p>
-                                                ) : (
-                                                    <p className="italic text-[11px] text-slate-500 font-mono">
-                                                        No clue recorded
-                                                    </p>
-                                                )}
-                                            </div>
-                                        )}
-
-                                        {selectedCollectionTab === 3 && (
-                                            <div className="grid grid-cols-2 gap-2 mb-3">
-                                                <div className="p-2.5 rounded-2xl border text-xs bg-slate-100/90 border-slate-200 text-slate-800">
-                                                    <span className="block text-[9px] font-mono font-black uppercase tracking-wider mb-1 text-purple-700">
-                                                        Col 1 Clue
-                                                    </span>
+                                            {/* 3 Dedicated Collection Slots (ALL ALWAYS VISIBLE!) */}
+                                            <div className="space-y-2.5">
+                                                {/* Collection 1 Slot */}
+                                                <div className={`p-3 rounded-2xl border transition-all ${
+                                                    sub1
+                                                        ? hasActiveSubmitted
+                                                            ? "bg-purple-50/90 border-purple-200 text-slate-900 shadow-sm"
+                                                            : "bg-purple-950/60 border-purple-700/70 text-purple-100 shadow-sm"
+                                                        : state.currentCollection === 1
+                                                            ? hasActiveSubmitted
+                                                                ? "bg-amber-50 border-amber-300 border-dashed animate-pulse text-amber-900"
+                                                                : "bg-amber-500/10 border-amber-500/40 border-dashed animate-pulse text-amber-300"
+                                                            : hasActiveSubmitted
+                                                                ? "bg-slate-100/60 border-slate-200 text-slate-400"
+                                                                : "bg-slate-950/40 border-slate-800 text-slate-500"
+                                                }`}>
+                                                    <div className="flex items-center justify-between text-[10px] font-mono mb-1">
+                                                        <span className={`font-black uppercase tracking-wider flex items-center gap-1.5 ${
+                                                            sub1
+                                                                ? hasActiveSubmitted ? "text-purple-700" : "text-purple-300"
+                                                                : state.currentCollection === 1 ? "text-amber-500" : "text-slate-400"
+                                                        }`}>
+                                                            <span>Collection 1</span>
+                                                            {sub1 && <span className="text-emerald-500 font-bold">✓</span>}
+                                                            {state.currentCollection === 1 && !sub1 && (
+                                                                <span className="text-amber-400 font-bold animate-pulse">● Active</span>
+                                                            )}
+                                                        </span>
+                                                        {sub1?.timeFormatted && (
+                                                            <span className={hasActiveSubmitted ? "text-slate-500" : "text-slate-400"}>
+                                                                {sub1.timeFormatted}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                     {sub1 ? (
-                                                        <p className="font-mono font-black text-xs truncate text-purple-950" title={sub1.answer}>
+                                                        <p className={`font-mono text-base md:text-lg font-black tracking-wide break-words ${
+                                                            hasActiveSubmitted ? "text-purple-950" : "text-purple-100"
+                                                        }`}>
                                                             &quot;{sub1.answer}&quot;
                                                         </p>
+                                                    ) : state.currentCollection === 1 ? (
+                                                        <p className="italic text-xs text-amber-400 font-mono flex items-center gap-1.5">
+                                                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span>
+                                                            Waiting for clue...
+                                                        </p>
                                                     ) : (
-                                                        <p className="italic text-[10px] text-slate-500 font-mono">None</p>
+                                                        <p className="italic text-[11px] text-slate-500 font-mono">
+                                                            — No clue recorded —
+                                                        </p>
                                                     )}
                                                 </div>
-                                                <div className="p-2.5 rounded-2xl border text-xs bg-slate-100/90 border-slate-200 text-slate-800">
-                                                    <span className="block text-[9px] font-mono font-black uppercase tracking-wider mb-1 text-purple-700">
-                                                        Col 2 Clue
-                                                    </span>
+
+                                                {/* Collection 2 Slot */}
+                                                <div className={`p-3 rounded-2xl border transition-all ${
+                                                    sub2
+                                                        ? hasActiveSubmitted
+                                                            ? "bg-blue-50/90 border-blue-200 text-slate-900 shadow-sm"
+                                                            : "bg-blue-950/60 border-blue-700/70 text-blue-100 shadow-sm"
+                                                        : state.currentCollection === 2
+                                                            ? hasActiveSubmitted
+                                                                ? "bg-amber-50 border-amber-300 border-dashed animate-pulse text-amber-900"
+                                                                : "bg-amber-500/10 border-amber-500/40 border-dashed animate-pulse text-amber-300"
+                                                            : state.currentCollection < 2
+                                                                ? hasActiveSubmitted
+                                                                    ? "bg-slate-50/50 border-slate-200 text-slate-400"
+                                                                    : "bg-slate-950/30 border-slate-800/60 text-slate-600"
+                                                                : hasActiveSubmitted
+                                                                    ? "bg-slate-100/60 border-slate-200 text-slate-400"
+                                                                    : "bg-slate-950/40 border-slate-800 text-slate-500"
+                                                }`}>
+                                                    <div className="flex items-center justify-between text-[10px] font-mono mb-1">
+                                                        <span className={`font-black uppercase tracking-wider flex items-center gap-1.5 ${
+                                                            sub2
+                                                                ? hasActiveSubmitted ? "text-blue-700" : "text-blue-300"
+                                                                : state.currentCollection === 2 ? "text-amber-500" : "text-slate-400"
+                                                        }`}>
+                                                            <span>Collection 2</span>
+                                                            {sub2 && <span className="text-emerald-500 font-bold">✓</span>}
+                                                            {state.currentCollection === 2 && !sub2 && (
+                                                                <span className="text-amber-400 font-bold animate-pulse">● Active</span>
+                                                            )}
+                                                        </span>
+                                                        {sub2?.timeFormatted && (
+                                                            <span className={hasActiveSubmitted ? "text-slate-500" : "text-slate-400"}>
+                                                                {sub2.timeFormatted}
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                     {sub2 ? (
-                                                        <p className="font-mono font-black text-xs truncate text-purple-950" title={sub2.answer}>
+                                                        <p className={`font-mono text-base md:text-lg font-black tracking-wide break-words ${
+                                                            hasActiveSubmitted ? "text-blue-950" : "text-blue-100"
+                                                        }`}>
                                                             &quot;{sub2.answer}&quot;
                                                         </p>
-                                                    ) : (
-                                                        <p className="italic text-[10px] text-slate-500 font-mono">None</p>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        )}
-
-                                        {/* Active Collection Clue */}
-                                        <div className="p-3.5 rounded-2xl border transition-all bg-emerald-50 border-emerald-300 shadow-sm">
-                                            <div className="flex items-center justify-between mb-1">
-                                                <p className="text-[10px] font-mono uppercase tracking-wider font-extrabold text-emerald-800">
-                                                    Collection {selectedCollectionTab} Clue:
-                                                </p>
-                                                {currentSub?.timeFormatted && (
-                                                    <span className="text-[10px] font-mono text-emerald-700 font-bold">
-                                                        {currentSub.timeFormatted}
-                                                    </span>
-                                                )}
-                                            </div>
-                                            <p className="font-mono text-xl md:text-2xl font-black text-slate-950 tracking-wide break-words">
-                                                &quot;{currentSub?.answer}&quot;
-                                            </p>
-                                        </div>
-                                    </div>
-                                ) : (
-                                    <div
-                                        key={team.id}
-                                        className="p-5 rounded-3xl border transition-all duration-300 bg-slate-900/60 border-slate-800/90 text-slate-300"
-                                    >
-                                        {/* Card Header */}
-                                        <div className="flex items-center justify-between pb-3 mb-3.5 border-b border-slate-800/80">
-                                            <div className="flex items-center gap-2.5">
-                                                <span className="w-8 h-8 rounded-xl bg-slate-800 text-slate-300 font-black text-sm flex items-center justify-center border border-slate-700">
-                                                    {team.id}
-                                                </span>
-                                                <div>
-                                                    <span className="font-bold text-base text-white block leading-tight">
-                                                        {team.name}
-                                                    </span>
-                                                    <span className="text-[10px] font-mono text-slate-500">
-                                                        Table #{team.id}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                            <span className="text-[11px] font-bold px-3 py-1 rounded-full bg-slate-800/90 text-slate-400 border border-slate-700 flex items-center gap-1.5">
-                                                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-                                                Thinking
-                                            </span>
-                                        </div>
-
-                                        {/* Previous Collections if in Col 2 or 3 */}
-                                        {selectedCollectionTab === 2 && (
-                                            <div className="p-3 rounded-2xl border mb-3 text-xs bg-slate-950/70 border-slate-800 text-slate-300">
-                                                <div className="flex items-center justify-between text-[10px] font-mono mb-1">
-                                                    <span className="font-bold uppercase tracking-wider text-purple-400">
-                                                        Collection 1 (Previous Clue)
-                                                    </span>
-                                                    {sub1?.timeFormatted && (
-                                                        <span className="text-slate-500">{sub1.timeFormatted}</span>
-                                                    )}
-                                                </div>
-                                                {sub1 ? (
-                                                    <p className="font-mono text-base font-extrabold text-amber-300 tracking-wide">
-                                                        &quot;{sub1.answer}&quot;
-                                                    </p>
-                                                ) : (
-                                                    <p className="italic text-[11px] text-slate-500 font-mono">
-                                                        No clue recorded
-                                                    </p>
-                                                )}
-                                            </div>
-                                        )}
-
-                                        {selectedCollectionTab === 3 && (
-                                            <div className="grid grid-cols-2 gap-2 mb-3">
-                                                <div className="p-2.5 rounded-2xl border text-xs bg-slate-950/70 border-slate-800 text-slate-300">
-                                                    <span className="block text-[9px] font-mono font-bold uppercase tracking-wider mb-1 text-purple-400">
-                                                        Col 1 Clue
-                                                    </span>
-                                                    {sub1 ? (
-                                                        <p className="font-mono font-bold text-xs truncate text-amber-300" title={sub1.answer}>
-                                                            &quot;{sub1.answer}&quot;
+                                                    ) : state.currentCollection === 2 ? (
+                                                        <p className="italic text-xs text-amber-400 font-mono flex items-center gap-1.5">
+                                                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span>
+                                                            Waiting for clue...
+                                                        </p>
+                                                    ) : state.currentCollection < 2 ? (
+                                                        <p className="italic text-[11px] text-slate-500 font-mono">
+                                                            🔒 Upcoming in Collection 2
                                                         </p>
                                                     ) : (
-                                                        <p className="italic text-[10px] text-slate-500 font-mono">None</p>
+                                                        <p className="italic text-[11px] text-slate-500 font-mono">
+                                                            — No clue recorded —
+                                                        </p>
                                                     )}
                                                 </div>
-                                                <div className="p-2.5 rounded-2xl border text-xs bg-slate-950/70 border-slate-800 text-slate-300">
-                                                    <span className="block text-[9px] font-mono font-bold uppercase tracking-wider mb-1 text-purple-400">
-                                                        Col 2 Clue
-                                                    </span>
-                                                    {sub2 ? (
-                                                        <p className="font-mono font-bold text-xs truncate text-amber-300" title={sub2.answer}>
-                                                            &quot;{sub2.answer}&quot;
+
+                                                {/* Collection 3 Slot */}
+                                                <div className={`p-3 rounded-2xl border transition-all ${
+                                                    sub3
+                                                        ? hasActiveSubmitted
+                                                            ? "bg-emerald-50/90 border-emerald-200 text-slate-900 shadow-sm"
+                                                            : "bg-emerald-950/60 border-emerald-700/70 text-emerald-100 shadow-sm"
+                                                        : state.currentCollection === 3
+                                                            ? hasActiveSubmitted
+                                                                ? "bg-amber-50 border-amber-300 border-dashed animate-pulse text-amber-900"
+                                                                : "bg-amber-500/10 border-amber-500/40 border-dashed animate-pulse text-amber-300"
+                                                            : state.currentCollection < 3
+                                                                ? hasActiveSubmitted
+                                                                    ? "bg-slate-50/50 border-slate-200 text-slate-400"
+                                                                    : "bg-slate-950/30 border-slate-800/60 text-slate-600"
+                                                                : hasActiveSubmitted
+                                                                    ? "bg-slate-100/60 border-slate-200 text-slate-400"
+                                                                    : "bg-slate-950/40 border-slate-800 text-slate-500"
+                                                }`}>
+                                                    <div className="flex items-center justify-between text-[10px] font-mono mb-1">
+                                                        <span className={`font-black uppercase tracking-wider flex items-center gap-1.5 ${
+                                                            sub3
+                                                                ? hasActiveSubmitted ? "text-emerald-700" : "text-emerald-300"
+                                                                : state.currentCollection === 3 ? "text-amber-500" : "text-slate-400"
+                                                        }`}>
+                                                            <span>Collection 3</span>
+                                                            {sub3 && <span className="text-emerald-500 font-bold">✓</span>}
+                                                            {state.currentCollection === 3 && !sub3 && (
+                                                                <span className="text-amber-400 font-bold animate-pulse">● Active</span>
+                                                            )}
+                                                        </span>
+                                                        {sub3?.timeFormatted && (
+                                                            <span className={hasActiveSubmitted ? "text-slate-500" : "text-slate-400"}>
+                                                                {sub3.timeFormatted}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {sub3 ? (
+                                                        <p className={`font-mono text-base md:text-lg font-black tracking-wide break-words ${
+                                                            hasActiveSubmitted ? "text-emerald-950" : "text-emerald-100"
+                                                        }`}>
+                                                            &quot;{sub3.answer}&quot;
+                                                        </p>
+                                                    ) : state.currentCollection === 3 ? (
+                                                        <p className="italic text-xs text-amber-400 font-mono flex items-center gap-1.5">
+                                                            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span>
+                                                            Waiting for clue...
+                                                        </p>
+                                                    ) : state.currentCollection < 3 ? (
+                                                        <p className="italic text-[11px] text-slate-500 font-mono">
+                                                            🔒 Upcoming in Collection 3
                                                         </p>
                                                     ) : (
-                                                        <p className="italic text-[10px] text-slate-500 font-mono">None</p>
+                                                        <p className="italic text-[11px] text-slate-500 font-mono">
+                                                            — No clue recorded —
+                                                        </p>
                                                     )}
                                                 </div>
                                             </div>
-                                        )}
-
-                                        {/* Active Collection Clue */}
-                                        <div className="p-3.5 rounded-2xl border transition-all bg-slate-950/50 border-slate-800/80">
-                                            <div className="flex items-center justify-between mb-1">
-                                                <p className="text-[10px] font-mono uppercase tracking-wider font-bold text-slate-400">
-                                                    Collection {selectedCollectionTab} (Pending):
-                                                </p>
-                                            </div>
-                                            <div className="py-2 flex items-center gap-2">
-                                                <span className="relative flex h-2.5 w-2.5">
-                                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                                                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
-                                                </span>
-                                                <p className="text-sm italic text-slate-500 font-mono">
-                                                    Waiting for submission...
-                                                </p>
-                                            </div>
                                         </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {/* View Mode: Matrix Table View */}
+                        {cluesViewMode === "table" && (
+                            <div className="bg-slate-900/95 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl">
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-left border-collapse">
+                                        <thead>
+                                            <tr className="bg-slate-950/90 border-b border-slate-800 text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                                                <th className="py-3.5 px-4 w-20 text-center">Table</th>
+                                                <th className="py-3.5 px-4 w-44">Team Name</th>
+                                                <th className="py-3.5 px-4">
+                                                    <span className="text-purple-400 font-black">Collection 1</span>
+                                                </th>
+                                                <th className="py-3.5 px-4">
+                                                    <span className="text-blue-400 font-black">Collection 2</span>
+                                                </th>
+                                                <th className="py-3.5 px-4">
+                                                    <span className="text-emerald-400 font-black">Collection 3</span>
+                                                </th>
+                                                <th className="py-3.5 px-4 w-32 text-center">Status</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-800/60 text-sm">
+                                            {activeTeams.map((team) => {
+                                                const sub1 = state.submissions.find(
+                                                    (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 1
+                                                );
+                                                const sub2 = state.submissions.find(
+                                                    (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 2
+                                                );
+                                                const sub3 = state.submissions.find(
+                                                    (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 3
+                                                );
+
+                                                const activeSub =
+                                                    state.currentCollection === 1 ? sub1 :
+                                                    state.currentCollection === 2 ? sub2 : sub3;
+                                                const hasActiveSubmitted = Boolean(activeSub);
+
+                                                return (
+                                                    <tr key={team.id} className="hover:bg-slate-800/40 transition">
+                                                        <td className="py-3.5 px-4 text-center">
+                                                            <span className="font-mono font-black text-amber-400 bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-700 inline-block">
+                                                                #{team.id}
+                                                            </span>
+                                                        </td>
+                                                        <td className="py-3.5 px-4">
+                                                            <span className="font-bold text-white block truncate max-w-[170px]">
+                                                                {team.name}
+                                                            </span>
+                                                        </td>
+                                                        <td className="py-3.5 px-4">
+                                                            {sub1 ? (
+                                                                <div className="bg-purple-950/60 border border-purple-800/80 p-2 rounded-xl">
+                                                                    <p className="font-mono font-black text-purple-200 text-sm tracking-wide">
+                                                                        &quot;{sub1.answer}&quot;
+                                                                    </p>
+                                                                    {sub1.timeFormatted && (
+                                                                        <span className="text-[10px] text-purple-400 font-mono">{sub1.timeFormatted}</span>
+                                                                    )}
+                                                                </div>
+                                                            ) : (
+                                                                <span className="text-xs text-slate-500 italic font-mono">
+                                                                    {state.currentCollection === 1 ? "⏳ Thinking..." : "— None —"}
+                                                                </span>
+                                                            )}
+                                                        </td>
+                                                        <td className="py-3.5 px-4">
+                                                            {sub2 ? (
+                                                                <div className="bg-blue-950/60 border border-blue-800/80 p-2 rounded-xl">
+                                                                    <p className="font-mono font-black text-blue-200 text-sm tracking-wide">
+                                                                        &quot;{sub2.answer}&quot;
+                                                                    </p>
+                                                                    {sub2.timeFormatted && (
+                                                                        <span className="text-[10px] text-blue-400 font-mono">{sub2.timeFormatted}</span>
+                                                                    )}
+                                                                </div>
+                                                            ) : (
+                                                                <span className="text-xs text-slate-500 italic font-mono">
+                                                                    {state.currentCollection === 2 ? "⏳ Thinking..." : state.currentCollection < 2 ? "🔒 Upcoming" : "— None —"}
+                                                                </span>
+                                                            )}
+                                                        </td>
+                                                        <td className="py-3.5 px-4">
+                                                            {sub3 ? (
+                                                                <div className="bg-emerald-950/60 border border-emerald-800/80 p-2 rounded-xl">
+                                                                    <p className="font-mono font-black text-emerald-200 text-sm tracking-wide">
+                                                                        &quot;{sub3.answer}&quot;
+                                                                    </p>
+                                                                    {sub3.timeFormatted && (
+                                                                        <span className="text-[10px] text-emerald-400 font-mono">{sub3.timeFormatted}</span>
+                                                                    )}
+                                                                </div>
+                                                            ) : (
+                                                                <span className="text-xs text-slate-500 italic font-mono">
+                                                                    {state.currentCollection === 3 ? "⏳ Thinking..." : state.currentCollection < 3 ? "🔒 Upcoming" : "— None —"}
+                                                                </span>
+                                                            )}
+                                                        </td>
+                                                        <td className="py-3.5 px-4 text-center">
+                                                            <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full border inline-block ${
+                                                                hasActiveSubmitted
+                                                                    ? "bg-emerald-950/80 text-emerald-300 border-emerald-700/80"
+                                                                    : "bg-amber-950/60 text-amber-400 border-amber-800/80 animate-pulse"
+                                                            }`}>
+                                                                {hasActiveSubmitted ? `✓ Col ${state.currentCollection}` : "⏳ Thinking"}
+                                                            </span>
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -955,6 +1142,104 @@ export default function DisplayPage() {
                                     </div>
                                 );
                             })}
+                        </div>
+
+                        {/* Clues Review during Voting so hall can review all 3 clues before locking in their vote */}
+                        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-4">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                                <div>
+                                    <h3 className="text-xl font-black text-white flex items-center gap-2">
+                                        <span>📋 Clues Review (Collections 1, 2 & 3)</span>
+                                        <span className="text-xs font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2.5 py-0.5 rounded-full">
+                                            Review All Clues
+                                        </span>
+                                    </h3>
+                                    <p className="text-xs text-slate-400 mt-0.5">
+                                        Compare what each table submitted across Collection 1, 2, and 3 to identify the Imposter!
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse">
+                                    <thead>
+                                        <tr className="bg-slate-950/90 border-b border-slate-800 text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                                            <th className="py-3 px-4 w-20 text-center">Table</th>
+                                            <th className="py-3 px-4 w-44">Team Name</th>
+                                            <th className="py-3 px-4">
+                                                <span className="text-purple-400 font-black">Collection 1</span>
+                                            </th>
+                                            <th className="py-3 px-4">
+                                                <span className="text-blue-400 font-black">Collection 2</span>
+                                            </th>
+                                            <th className="py-3 px-4">
+                                                <span className="text-emerald-400 font-black">Collection 3</span>
+                                            </th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-800/60 text-sm">
+                                        {activeTeams.map((team) => {
+                                            const sub1 = state.submissions.find(
+                                                (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 1
+                                            );
+                                            const sub2 = state.submissions.find(
+                                                (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 2
+                                            );
+                                            const sub3 = state.submissions.find(
+                                                (s) => s.teamNumber === team.id && s.roundNumber === state.currentRound && s.collectionNumber === 3
+                                            );
+
+                                            return (
+                                                <tr key={team.id} className="hover:bg-slate-800/40 transition">
+                                                    <td className="py-3 px-4 text-center">
+                                                        <span className="font-mono font-black text-amber-400 bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-700 inline-block">
+                                                            #{team.id}
+                                                        </span>
+                                                    </td>
+                                                    <td className="py-3 px-4">
+                                                        <span className="font-bold text-white block truncate max-w-[170px]">
+                                                            {team.name}
+                                                        </span>
+                                                    </td>
+                                                    <td className="py-3 px-4">
+                                                        {sub1 ? (
+                                                            <div className="bg-purple-950/60 border border-purple-800/80 p-2 rounded-xl">
+                                                                <p className="font-mono font-black text-purple-200 text-sm tracking-wide">
+                                                                    &quot;{sub1.answer}&quot;
+                                                                </p>
+                                                            </div>
+                                                        ) : (
+                                                            <span className="text-xs text-slate-500 italic font-mono">— None —</span>
+                                                        )}
+                                                    </td>
+                                                    <td className="py-3 px-4">
+                                                        {sub2 ? (
+                                                            <div className="bg-blue-950/60 border border-blue-800/80 p-2 rounded-xl">
+                                                                <p className="font-mono font-black text-blue-200 text-sm tracking-wide">
+                                                                    &quot;{sub2.answer}&quot;
+                                                                </p>
+                                                            </div>
+                                                        ) : (
+                                                            <span className="text-xs text-slate-500 italic font-mono">— None —</span>
+                                                        )}
+                                                    </td>
+                                                    <td className="py-3 px-4">
+                                                        {sub3 ? (
+                                                            <div className="bg-emerald-950/60 border border-emerald-800/80 p-2 rounded-xl">
+                                                                <p className="font-mono font-black text-emerald-200 text-sm tracking-wide">
+                                                                    &quot;{sub3.answer}&quot;
+                                                                </p>
+                                                            </div>
+                                                        ) : (
+                                                            <span className="text-xs text-slate-500 italic font-mono">— None —</span>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
                 )}

@@ -346,13 +346,7 @@ export default function Home() {
                         IMPOSTER
                     </span>
                 </a>
-                    <nav className="nav" aria-label="Main navigation">
-                    <Link
-                        href="/admin"
-                        className="text-xs font-bold text-gray-700 hover:text-black py-2 px-3 rounded-lg border border-gray-300 hover:bg-gray-50 transition"
-                    >
-                        Host Admin ⚙
-                    </Link>
+                <nav className="nav" aria-label="Main navigation">
                     {isGameStarted ? (
                         <span className="text-xs font-bold text-gray-500 py-2 px-3 rounded-lg border border-gray-200 bg-gray-100 flex items-center gap-1">
                             🔒 Lobby Closed

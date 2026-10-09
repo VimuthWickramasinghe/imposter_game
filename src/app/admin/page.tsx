@@ -554,10 +554,10 @@ function TeamSetupTab() {
     (key) => Number(key) > state.numTeams
   ).length;
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     setDownloadingPdf(true);
     try {
-      downloadTeamSlipsPdf(state.generatedTeams, loginUrl);
+      await downloadTeamSlipsPdf(state.generatedTeams, loginUrl);
     } catch (err) {
       console.error('Failed to generate PDF:', err);
     } finally {
