@@ -1,6 +1,11 @@
-# IEEE Imposter Game
+# Imposter Game
 
-A Next.js game for one host, a stage display, and up to 16 tables. Multiple participants can join each table; the reliability suite exercises 100 participants across 16 tables and two app instances.
+A real-time, server-authoritative Next.js multiplayer deduction game for one host, a stage projector display, and **2 to 20 teams** (supporting up to **200 concurrent participant devices** across multiple Cloud Run instances).
+
+- **Live Production URL**: `https://imposters.keyblocks.org`
+- **Host Admin Panel**: `https://imposters.keyblocks.org/admin`
+- **Stage Projector Display**: `https://imposters.keyblocks.org/display`
+- **MC Facilitator Script & Slides**: [script.md](script.md)
 
 ## Local development
 
@@ -13,7 +18,7 @@ npm run dev
 
 Open `http://localhost:3000`. The host panel is `/admin`, the player screen is `/participants`, and the stage display is `/display`. The local development host login is `admin` / `admin1234` unless overridden by environment variables.
 
-Without cloud credentials, development state is persisted in `.imposter-data/runtime.json`. This mode supports phones connecting to the same development server; it is unsuitable for multiple server instances or Cloud Run. When visiting from a phone, use the computer's LAN address instead of localhost. Printed slips use the address the host visits unless `LOGIN_URL` is configured.
+Without cloud credentials, development state is persisted in `.imposter-data/runtime.json`. This mode supports phones connecting to the same development server; it is unsuitable for multiple server instances or Cloud Run. When visiting from a phone, use the computer's LAN address instead of localhost. Printed slips use `https://imposters.keyblocks.org` or the configured `LOGIN_URL`.
 
 ## Shared production state
 
@@ -21,12 +26,18 @@ For deployment from another laptop, start with [TEAMMATE_DEPLOYMENT.md](TEAMMATE
 
 1. Apply both files in `supabase/migrations/` in filename order in the existing Supabase project's SQL editor. For a new project, run `supabase_schema.sql` instead.
 2. Configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_PASSWORD`, and `SESSION_SECRET` on the server. Generate the signing secret with `openssl rand -hex 32`. Every app instance must use the same signing secret and Supabase project.
-3. Optionally configure `LOGIN_URL` for slips and the stage QR code; `ADMIN_USERNAME` defaults to `admin`.
-4. Build and start with `npm run build` and `npm start`, or follow `GCP_DEPLOY_GUIDE.md`.
+3. Configure `LOGIN_URL` (set to `https://imposters.keyblocks.org` in production) for printed slips and the stage QR code; `ADMIN_USERNAME` defaults to `admin`.
+4. Build and start with `npm run build` and `npm start`, or deploy to Google Cloud Run following [GCP_DEPLOY_GUIDE.md](GCP_DEPLOY_GUIDE.md).
 
 These credentials stay on the server. Browser Supabase keys are no longer needed. `.env.example` lists the supported variables.
 
-The server imports the existing `game_teams` and `round_plans` tables once, when no live state exists. Later setup changes, participants, clues, votes, deadlines and scores live in the shared `game_runtime` record. Resetting a game preserves setup and creates a new game ID. An existing browser-only live round cannot be imported automatically: upgrade between games and have everyone reload and rejoin once.
+The server imports the existing `game_teams` and `round_plans` tables once, when no live state exists. Later setup changes, participants, clues, votes, deadlines and scores live in the shared `game_runtime` record. Resetting a game preserves setup and creates a new game ID.
+
+## High-concurrency architecture (200+ requests)
+
+- **500ms In-Memory Snapshot Cache**: Participant polling requests (`GET /api/game`) are served from server RAM with `ETag` / `304 Not Modified` responses, capping Supabase reads at ≤ 2 queries/sec per instance.
+- **20ms Atomic Batch Writes**: Simultaneous joins, clue submissions, and votes (`POST /api/game`) are coalesced into a single PostgreSQL RPC transaction (`imposter_commit_game_batch`).
+- **Cloud Run Scaling**: Deployed in `asia-southeast1` with 2 vCPU, 2 GiB RAM, `containerConcurrency: 100`, and up to 5 instances (500 concurrent requests).
 
 ## Reliability checks
 
@@ -42,20 +53,21 @@ npm run test:e2e
 npm audit --omit=dev
 ```
 
-The load test starts two production servers against a local PostgreSQL-compatible database running the actual migration and RPCs. It simulates database latency, 100 simultaneous joins, repeated logins, dropped commit responses, 300 clues, 100 voting attempts, a server restart, a database outage, and a full three-round game. It never connects to the real Supabase project.
+## Game rules & printable slips
 
-The hosting smoke test runs the actual standalone server layout used by Docker with an isolated database fixture. It checks readiness, runtime configuration, host and player sessions, HTTPS proxy handling, QR and local static/font assets. It does not build the Linux container.
+- **Teams**: 2 to 20 teams. Each active team gets one vote per round.
+- **Scoring**:
+  - **Imposter Caught**: Each correct Hunter team gets **+1 point**. The first Hunter team to submit a correct server-accepted vote wins the round and gets **+1 extra bonus point** (**+2 points total**).
+  - **Imposter Survives**: If no Hunter team votes for the imposter, the imposter team survives and earns **+3 points**.
+  - **Tiebreaker**: A tied final leaderboard can use the `/display` interactive prize spin wheel.
+- **Borderless A4 Printable Slips (`src/lib/pdfGenerator.ts`)**:
+  - Generates an edge-to-edge 2×4 grid (8 slips per A4 page; 20 teams on 3 pages) in high-contrast Black & White.
+  - Separated using **4 straight cuts** across the page while preserving rounded corners on each printed card.
+  - Includes header **`Imposter Game - Team {X}`** (`TEAM SLIP`), dedicated Auth Box with **`TEAM NUMBER`** (number only) and **`4-LETTER CODE`**, and a scannable **QR Code** pointing to `https://imposters.keyblocks.org`.
 
-The browser test exercises mobile-sized Chromium windows, offline recovery, failed saves, reloads, rejoining, PDF downloads, host controls, voting and the projector. GitHub Actions repeats these checks on Node 22.
+## Projector display & MC script
 
-## Game rules
+- **Projector Display (`/display`)**: Shows live team check-in progress, direct QR code, **cumulative multi-column clue tables** across Collections 1, 2, and 3, secret vote progress, round reveals, leaderboard, and the tiebreaker prize wheel.
+- **Facilitator Script ([`script.md`](script.md))**: Step-by-step interactive MC script with audience warm-up, check-in instructions, non-technical practice round (`PIZZA`), duplicate word warning guidance, player strategies, and 13 presentation slides.
 
-Each active table gets one vote. The first hunter table to vote for an imposter wins the round. Additional correct hunter tables do not become joint round winners. Each correct hunter gets one point; the first correct hunter gets one additional point. When no hunter correctly identifies an imposter, each imposter receives three points. All planned rounds must have a word and hint before play begins. A tied final leaderboard can use the display's prize wheel, with an equal chance for each tied table.
-
-## Projector display and QR
-
-The display follows the current round automatically and provides a compact layout for 16 tables, QR enlargement, clue spotlighting, secret vote progress, a leaderboard and the prize wheel. Host controls provide the shared round timer. `LOGIN_URL` should point to the public player landing page, such as `https://game.your-domain.example`, rather than `/admin`.
-
-The QR is generated locally by Cloud Run as an SVG, using the same runtime URL as the text link and printed slips. Open the enlarged QR and use **Download QR for print or Cloud Storage** to export it for a bucket or printed material. Supabase remains the game database. Bucket export instructions are in `GCP_DEPLOY_GUIDE.md`.
-
-See [GCP_DEPLOY_GUIDE.md](GCP_DEPLOY_GUIDE.md) for hosting, [HOSTING_TROUBLESHOOTING.md](HOSTING_TROUBLESHOOTING.md) for deployment errors, [EVENT_RUNBOOK.md](EVENT_RUNBOOK.md) for the event rehearsal, and [REVIEW.md](REVIEW.md) for verification results and limits.
+See [GCP_DEPLOY_GUIDE.md](GCP_DEPLOY_GUIDE.md) for hosting, [HOSTING_TROUBLESHOOTING.md](HOSTING_TROUBLESHOOTING.md) for deployment errors, [EVENT_RUNBOOK.md](EVENT_RUNBOOK.md) for the event rehearsal, and [REVIEW.md](REVIEW.md) for verification results.

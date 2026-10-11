@@ -1,16 +1,16 @@
-# Event runbook — 100 participants
+# Event runbook — Up to 20 Teams / 200 Devices
 
-Use this with the actual Cloud Run service, Supabase project, public domain, projector and event Wi-Fi. The automated harness exercises 100 participants across 16 tables and two production processes with a local database fixture. It does not measure the venue network or real Cloud Run/Supabase capacity.
+Use this with the actual Cloud Run service (`imposter-game` in `asia-southeast1`), Supabase project, public domain (`https://imposters.keyblocks.org`), projector, and event Wi-Fi. Follow [script.md](script.md) for the live MC facilitation script and slides.
 
 ## Before the event
 
-- Finish [GCP_DEPLOY_GUIDE.md](GCP_DEPLOY_GUIDE.md). Confirm `/api/health` returns HTTP 200, `ready`, `supabase`, and no issues from the public URL.
-- Confirm the deployed source is the updated main/release commit. Record project, region, service, public URL, deployed revision and last rehearsed compatible revision. Keep the host password private and accessible to the host. Record how to open cloud logs.
-- Check Supabase is available and Cloud billing/quotas permit the configured service. One warm instance is configured; verify the actual service settings after deployment.
-- Confirm Wi-Fi admits 100 phones without a captive portal expiring mid-game, client/device caps or blocked internet. Keep the host and projector connected reliably; prepare a tested alternate connection for those two devices.
-- Use one hostname for everyone. Confirm the custom domain's TLS certificate and DNS work on phones. Scan the displayed QR with both iPhone and Android; it must open the player landing page.
-- Configure 2–16 tables and all 1–10 rounds before starting. Each round needs a word, hint and a valid imposter count. Save edits before printing slips. Do not change the domain or codes after distributing slips.
-- Download slips, print one table/code for each group, and scan a printed QR. Ensure the four-letter codes and table numbers match the host panel.
+- Finish [GCP_DEPLOY_GUIDE.md](GCP_DEPLOY_GUIDE.md). Confirm `https://imposters.keyblocks.org/api/health` returns HTTP 200, `ready`, `supabase`, and no issues.
+- Confirm the deployed source is the updated `main` branch commit. Record project (`imposter-510904`), region (`asia-southeast1`), service (`imposter-game`), public URL (`https://imposters.keyblocks.org`), and deployed revision (`imposter-game-00007-xfx`). Keep the host password private and accessible to the host.
+- Check Supabase is available and Cloud billing/quotas permit the configured service.
+- Confirm Wi-Fi admits all participant phones without a captive portal expiring mid-game. Keep the host and projector connected reliably.
+- Use `https://imposters.keyblocks.org` consistently for everyone. Scan the displayed or printed QR with both iPhone and Android; it must open `https://imposters.keyblocks.org`.
+- Configure **2–20 teams** and all **1–10 rounds** before starting. Each round needs a word, hint, and a valid imposter count (1–19). Save edits before printing slips. Do not change the domain or codes after distributing slips.
+- Click **Download Slips (PDF)** in `/admin`, print borderless on A4 (8 slips per page, 3 pages for 20 teams), separate with 4 straight cuts per page, and scan a printed QR code to verify. Ensure the 4-letter codes and team numbers match the host panel.
 
 ## Rehearse the full flow on the hosted service
 

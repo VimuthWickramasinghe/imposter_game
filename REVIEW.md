@@ -86,3 +86,26 @@ Verification on Node 22:
 A separate Linux AMD64 container CI job builds the real Dockerfile and runs `scripts/test-container.sh` with no database credentials. It verifies non-root startup on the Cloud Run port, safe readiness diagnostics, pages/static/fonts, public assets and QR export. Local Docker execution is unavailable because the daemon is not running. CI results are recorded with the release PR.
 
 Live cloud verification is still separate: the signed-in gcloud account cannot access the repository's configured `imposter-510904` project. No production resources, secrets or database rows were changed. The user requested deployment from a teammate's laptop rather than signing this workspace into Google Cloud. TEAMMATE_DEPLOYMENT.md is the release handoff; GCP_DEPLOY_GUIDE.md, HOSTING_TROUBLESHOOTING.md and EVENT_RUNBOOK.md cover deployment and the physical-phone rehearsal. Existing local results do not guarantee venue Wi-Fi or deployed service behavior.
+
+## Production Deployment, 20-Team Scale & Borderless PDF Slips — 9–11 October 2026
+
+Following the reliability handoff, the `main` branch was updated and deployed directly to Google Cloud Run (`imposter-510904` / `asia-southeast1`, service `imposter-game`, custom domain `https://imposters.keyblocks.org`):
+
+- **20-Team Support**: Increased maximum supported teams from 16 to **20** (and max imposters to 19) across `src/lib/game-engine.ts`, `src/lib/game-repository.server.ts`, `src/app/admin/page.tsx`, and `tests/game-engine.test.ts`.
+- **Borderless Full-Sheet A4 B&W PDF Slips (`src/lib/pdfGenerator.ts`)**:
+  - Redesigned to utilize 100% of the $210\text{ mm} \times 297\text{ mm}$ A4 sheet in a 2×4 grid (8 slips per page, $105\text{ mm} \times 74.25\text{ mm}$ per slip; 20 teams fit on 3 pages).
+  - Uses **4 straight cutting traces** across the sheet (1 vertical center cut, 3 horizontal row cuts) while preserving rounded corners ($r = 3.5\text{ mm}$) on each printed slip card inside its cut cell.
+  - Strictly high-contrast Black & White monochrome styling.
+  - Header banner displays **`Imposter Game - Team {X}`** and **`TEAM SLIP`** (removed `"IEEE"` and `"OFFICIAL"`).
+  - Auth Box displays **`TEAM NUMBER`** (number only, removed `"Table"` and `"1."` prefix) and **`4-LETTER CODE`** (removed `"2."` prefix).
+  - Embeds a scannable $21\text{ mm} \times 21\text{ mm}$ QR code (`qrcode`) and portal text pointing to `https://imposters.keyblocks.org`.
+- **Projector Display & Landing Page Refinements**:
+  - Updated `/display` (`src/app/display/page.tsx`) to display submitted clues **cumulatively across all collections** (Collection 1, Collection 2, and Collection 3 shown side-by-side in a multi-column table) and removed the QR enlarge button.
+  - Removed the Host Admin button from the participant landing page (`src/app/page.tsx`).
+- **Event Facilitator Script (`script.md`)**:
+  - Created a comprehensive step-by-step MC script with 13 presentation slide layouts, audience vocal warm-up, 1-phone-per-team login walk-through, non-technical food practice round (`PIZZA`), duplicate word warning guidance, Hunter/Imposter techniques, and scoring rules.
+- **Live Cloud Run Verification**:
+  - Updated Secret Manager `LOGIN_URL` (version 2) to `https://imposters.keyblocks.org`.
+  - Deployed revision `imposter-game-00007-xfx` serving 100% of traffic.
+  - Verified `https://imposters.keyblocks.org/api/health` (`status: ready`, `storage: supabase`) and `https://imposters.keyblocks.org/api/config` (`loginUrl: https://imposters.keyblocks.org`).
+

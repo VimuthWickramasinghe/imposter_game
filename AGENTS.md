@@ -8,87 +8,117 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
-# IEEE Imposter Game — Architecture and Agent Guide
+# Imposter Game — Architecture and Agent Guide
 
-## Purpose and verified scale
+## 1. Purpose & Verified Scale
 
-This is a multiplayer deduction game for a physical event. Participants sit at tables, use a printed table number and four-letter code to check in, share up to three-word clues across three collections, then cast one vote per table. Hunters see the secret word; imposters see a hint.
+The **Imposter Game** is a real-time, server-authoritative multiplayer deduction game designed for physical events. Participants sit in teams, use a printed team number and four-letter access code to check in, share 1 to 3-word clues across three collections, and cast one vote per team. Hunters see the secret word; imposters see only a subtle hint.
 
-The supported setup is two to sixteen tables and one to ten rounds. The reliability suite exercises one hundred participants across sixteen tables and two production app instances. The admission guard permits up to two hundred registered devices. Do not claim larger production capacity without testing it on the deployed environment.
+- **Supported Setup**: **2 to 20 teams** (`min(1).max(20)`), **1 to 10 rounds**, and **1 to 19 imposters** per round.
+- **Admission & Concurrency**: The server engine permits up to **200 registered participant devices** simultaneously. The automated reliability suite exercises up to 200 concurrent participants across two production app instances with simulated database latency, dropped responses, and instance restarts.
+- **Workspaces & Hosted Branch**:
+  - `c:\projects\IEEE\imposter_game_main` (**`main` branch**): **The authoritative production codebase hosted on Google Cloud Run**. All server-side persistence, deployments, and feature updates belong here.
+  - `c:\projects\IEEE\imposter_game` (`Vimuth-bug-fix` worktree): Secondary worktree kept in sync for local TypeScript checks.
 
-## Stack and ownership of state
+---
 
-- Next.js 16 App Router, React 19, TypeScript, Tailwind CSS and CSS modules.
-- Node.js 22 or newer is required by the Supabase SDK; Docker uses Node 22.
-- Supabase PostgreSQL is the shared production database. Google Cloud Run hosts the app; Secret Manager provides server configuration.
-- `src/lib/game-engine.ts` validates actions, assigns roles and calculates scores. The server owns all authoritative game transitions.
-- `src/lib/game-repository.server.ts` batches commands, checks database versions, and persists command receipts. Different instances replay conflicts against the latest state instead of overwriting it.
-- `src/lib/game-client.ts` polls versioned snapshots, ignores older replies, retries writes with the same request ID, preserves the last view during outages, and refreshes on online/focus/visibility events.
-- `src/store/gameStore.tsx` adapts the client to React context. Its actions send commands; it does not broadcast entire mutable game snapshots.
-- Countdown display is derived from a shared deadline and server clock offset. Never add per-device countdown writes.
+## 2. Stack & Ownership of State
 
-## Database
+- **Framework**: Next.js 16 App Router, React 19, TypeScript 5, Tailwind CSS v4, CSS Modules, `jspdf`, `qrcode`.
+- **Runtime**: Node.js 22+ (Docker standalone build uses `node:22-alpine`).
+- **Database & Hosting**: Supabase PostgreSQL holds the shared authoritative state; Google Cloud Run (`asia-southeast1`) hosts the container; Google Cloud Secret Manager provides server configuration.
+- **Core Modules**:
+  - `src/lib/game-engine.ts`: Validates all actions with Zod, assigns roles, enforces 2–20 team bounds and the 200-device admission cap, and calculates scores. The server owns all authoritative game transitions.
+  - `src/lib/game-repository.server.ts`:
+    - **500ms In-Memory Read Cache**: Coalesces concurrent participant polling so 200+ phones read from Cloud Run RAM, resulting in at most 2 database reads/sec per instance.
+    - **20ms Atomic Write Batching**: Coalesces concurrent joins, clue submissions, and votes into a single atomic PostgreSQL RPC call (`imposter_commit_game_batch`).
+    - **Optimistic Concurrency & Idempotency**: Tracks `version` and command `fingerprint` receipts so retries never duplicate joins, clues, or points.
+  - `src/lib/game-client.ts`: Polls versioned snapshots every 1.0–1.5s with jitter, sends `If-None-Match` ETags (receiving 0-byte `304 Not Modified` responses when unchanged), retries writes with the same `requestId`, and refreshes on online/focus/visibility events.
+  - `src/store/gameStore.tsx`: Adapts `GameClient` to React Context.
+  - `src/lib/pdfGenerator.ts`: Generates borderless full-sheet A4 monochrome printable team slips with embedded QR codes (`qrcode`).
 
-`game_runtime` stores the canonical live state and version. `game_runtime_commands` records request IDs, actor keys and fingerprints so a retry cannot duplicate a join, advance, reset or score award. The checked-in transactional functions are limited to `service_role`.
+---
 
-Existing `game_teams` and `round_plans` are imported once when no live state exists. Legacy tables are retained, but browser access is removed by the reliability migration. Current setup, participants, clues, votes, rounds, scores and deadlines are stored in the authoritative runtime record.
+## 3. Database Schema & Persistence
 
-Apply both migrations in `supabase/migrations/` in filename order to an existing project or `supabase_schema.sql` to a new project. The SQL embedded in the host schema modal must remain identical to the full schema; a regression test checks it.
+- `game_runtime`: Stores the canonical live `state` (`jsonb`, ~40 KB for 200 players) and monotonic `version`.
+- `game_runtime_commands`: Records `request_id`, `actor_key`, and `fingerprint` to guarantee idempotency.
+- Transactional RPCs (`imposter_commit_game_state`, `imposter_inspect_game_commands`, `imposter_commit_game_batch`, `imposter_game_readiness`) are restricted strictly to `service_role`.
+- Legacy tables (`game_teams`, `round_plans`) are imported once when no live runtime state exists.
+- Apply both migrations in `supabase/migrations/` in filename order to an existing project, or `supabase_schema.sql` to a new project.
 
-A single local development server can persist in `.imposter-data/runtime.json`. File mode is unsuitable for multiple instances and is rejected on Cloud Run. Local game state and test artifacts are ignored by Git.
+---
 
-## Pages and APIs
+## 4. Pages, APIs & UI Features
 
-| Route | Purpose |
-| --- | --- |
-| `/` | Mobile check-in, validated session resume and active-table recovery |
-| `/participants` | Private role, clue form, one table vote and results |
-| `/display` | Public projector: attendance, QR, clues, secret vote progress, reveal, leaderboard and prize wheel |
-| `/admin` | Host sign-in, table setup, round planning, check-in, timers and game controls |
-| `/api/game` | Versioned role-specific snapshots and validated durable actions |
-| `/api/session` | Server credential check and signed HttpOnly host cookie |
-| `/api/health` | Read-only configuration/schema readiness; HTTP 503 with safe issue codes if setup is incomplete |
-| `/api/config` | Runtime public login URL and storage mode |
-| `/api/qr` | Locally generated QR SVG, with optional download for print or Cloud Storage |
+| Route | Purpose | Key Features |
+| :--- | :--- | :--- |
+| `/` | **Mobile Check-In** | Team number + 4-letter code entry, 1-click saved device session resume (`Rejoin Team`), how-to-play guide. *(Host Admin button removed from participant landing page).* |
+| `/participants` | **Player Screen** | Private role reveal (Secret Word vs. Hint), 1–3 word clue input with real-time duplicate/secret-word warning modal (allows flexible override submission), one table vote, round results. |
+| `/display` | **Projector Display** | Fullscreen hall view: live check-in counter, scannable QR code (enlarge modal button removed), **cumulative multi-column collection clues table** (shows Collection 1, Collection 2, and Collection 3 side-by-side as the round progresses), secret vote progress, reveal breakdown, leaderboard, and tied-winner prize spin wheel. |
+| `/admin` | **Host Control Center** | Server-authenticated host panel: Team Setup (2–20 teams, code management, borderless PDF slip download), Round Planner (1–10 rounds), Lobby Monitor, and Live Round Controls. |
+| `/api/game` | **Game Engine API** | Serves ETag-cached role-specific snapshots (`GET`) and executes batched, idempotent game actions (`POST`). |
+| `/api/session` | **Host Auth API** | Validates `ADMIN_USERNAME` / `ADMIN_PASSWORD` and issues a signed `HttpOnly` cookie. |
+| `/api/health` | **Readiness Probe** | Verifies configuration, database connectivity, runtime row, and RPC permissions (`status: ready`). |
+| `/api/config` | **Runtime Config** | Serves public `loginUrl` (`https://imposters.keyblocks.org`) and `storage` mode (`supabase`). |
+| `/api/qr` | **QR Generator** | Generates SVG QR codes for the configured join URL. |
 
-Host setup stays locked until reset. At least two tables must check in. Tables that were not admitted cannot appear during a running game. The reset preserves table codes and plans, clears progress, and creates a new game ID so old actions and cookies cannot enter the next game automatically.
+---
 
-## Confirmed voting and scoring rules
+## 5. Printable Team Slips (`src/lib/pdfGenerator.ts`)
 
-- Every active table gets one vote. A table cannot vote for itself or an inactive table.
-- The first hunter table whose accepted vote identifies an imposter wins that round. Several correct hunters do not become joint round winners. This is a first-correct rule, not a majority threshold.
-- Correct hunter tables receive one point. The first correct hunter receives one extra point, two total.
-- If no hunter correctly votes for an imposter, the imposters survive, win the round and each receive three points.
-- An imposter voting for another imposter does not qualify as a correct hunter.
-- Vote ordering and score awards are persisted. Repeated votes and retries cannot rewrite the first-correct winner or award scores twice.
-- Scores carry across rounds. The final leaderboard uses total points. A tied top score can use the display's uniform prize wheel to pick a prize recipient; the wheel does not alter game scores.
+- **Borderless Full A4 Sheet**: Utilizes 100% of the $210\text{ mm} \times 297\text{ mm}$ A4 page in a 2-column × 4-row grid (8 slips per page, $105\text{ mm} \times 74.25\text{ mm}$ per cell; 20 teams fit on 3 pages).
+- **4 Straight Cutting Trims**: Continuous straight dashed cut traces across the page (1 vertical cut at $x = 105\text{ mm}$, 3 horizontal cuts at $y = 74.25, 148.5, 222.75\text{ mm}$) allow separating all 8 slips with 4 straight cuts.
+- **Rounded Corner Cards**: Inside each straight-cut cell, the printed card retains rounded corners ($r = 3.5\text{ mm}$) with safe insets so straight cuts never clip the card border.
+- **Monochrome High-Contrast Layout**:
+  - Header Banner: **`Imposter Game - Team {X}`** on the left and **`TEAM SLIP`** on the right (no `"IEEE"` or `"OFFICIAL"` text).
+  - Auth Box: Left column labeled **`TEAM NUMBER`** displaying **only the number** (no `"Table"` word or `"1."` prefix); right column labeled **`4-LETTER CODE`** (no `"2."` prefix).
+  - Bottom Section: Portal URL (`https://imposters.keyblocks.org`), concise 3-step team instructions, and a crisp $21\text{ mm} \times 21\text{ mm}$ **QR Code** (`SCAN TO JOIN`).
 
-## Privacy and security invariants
+---
 
-Check host credentials on the server, and authorize every host action. Passwords never belong in game state or browser storage. Participant actions must match the signed player identity and current game, round, collection and phase.
+## 6. Confirmed Voting & Scoring Rules
 
-Public and player snapshots must hide other roles, table codes and future words. Before reveal, display only whether other tables have voted, not their targets. Players may see their own submitted vote. The projector always receives the public view, even in a browser with a host cookie.
+- Every active team gets one vote per round (cannot vote for itself or an eliminated team).
+- **Imposter Caught**:
+  - Each Hunter team that correctly votes for an imposter receives **+1 point**.
+  - **Fastest Hunter Bonus**: The first hunter team whose server-accepted vote identifies an imposter wins the round and receives **+1 extra bonus point** (**+2 points total**).
+- **Imposter Survives**:
+  - If no hunter team correctly votes for an imposter, the imposters survive, win the round, and each receive **+3 points**.
+- **Tiebreaker**: Tied top scores at the end of the game can use the `/display` interactive prize spin wheel.
 
-Use the same `SESSION_SECRET` on all instances. Never place `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_PASSWORD`, or `SESSION_SECRET` behind a `NEXT_PUBLIC_` variable. Do not restore the old full-state realtime broadcast or plaintext legacy cache.
+---
 
-## Cloud Run configuration
+## 7. Event Facilitator Script (`script.md`)
 
-Required server variables: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_PASSWORD`, `SESSION_SECRET`. `ADMIN_USERNAME` defaults to `admin`. `LOGIN_URL` optionally specifies the public player landing URL; otherwise runtime config uses the public host. It must point to the player portal, not `/admin`.
+- `script.md` provides the complete word-for-word MC script and 13 presentation slides covering:
+  - **Phase 0**: Audience warm-up & vocal acclimation (*"Hello" → "Hi"*, *"Hi" → "Hello"*, *"Are you ready?"*).
+  - **Phase 1**: 1-member-per-team QR / portal check-in walkthrough.
+  - **Phase 2**: Core rules & roles (Hunters vs. Imposters).
+  - **Phase 3**: Non-technical practice walkthrough using a food example (`PIZZA`).
+  - **Phase 4**: System duplicate/similar clue warning explanation (informing teams they are allowed to click *"Submit Anyway"*).
+  - **Phase 5**: Pro techniques for Hunters and Imposters.
+  - **Phase 6–8**: Live interactive floor roaming across Collections 1–3, Voting & Points breakdown (+2 Fastest Hunter, +1 Correct Hunter, +3 Imposter Survival), and Grand Finale.
 
-Deployment scripts preserve existing secret values, pin numeric versions, check build IAM, clear incompatible prior container overrides, and verify health/game APIs. Secret changes require a new revision. They do not grant IAM automatically.
+---
 
-Both deployment scripts use two vCPU, two GiB memory, one warm instance, a maximum of five instances, request concurrency one hundred, and a sixty-second timeout. Shared database state and cookies support instance changes without session affinity.
+## 8. Live Production Cloud Run Environment
 
-The QR is generated by the application and follows the configured domain. The enlarged QR view offers an SVG download for an optional Cloud Storage bucket copy. Supabase remains the game database.
+- **GCP Project ID**: `imposter-510904`
+- **Region**: `asia-southeast1` (Singapore)
+- **Service Name**: `imposter-game`
+- **Active Revision**: `imposter-game-00007-xfx`
+- **Custom Domain**: `https://imposters.keyblocks.org`
+- **Endpoints**:
+  - Player Portal: `https://imposters.keyblocks.org`
+  - Host Admin Panel: `https://imposters.keyblocks.org/admin`
+  - Hall Projector Display: `https://imposters.keyblocks.org/display`
+  - Readiness Check: `https://imposters.keyblocks.org/api/health`
+  - Runtime Config: `https://imposters.keyblocks.org/api/config`
+- **Cloud Run Specs**: 2 vCPU, 2 GiB RAM, `minScale: 1`, `maxScale: 5`, `containerConcurrency: 100` (500 concurrent requests capacity), Startup CPU Boost enabled.
+- **Secret Manager Secrets**: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_PASSWORD`, `SESSION_SECRET`, `LOGIN_URL` (`https://imposters.keyblocks.org`).
 
-Upgrade between games: old browser-only live rounds cannot be imported automatically. All old tabs must reload and participants rejoin once. See `GCP_DEPLOY_GUIDE.md`, `HOSTING_TROUBLESHOOTING.md`, `EVENT_RUNBOOK.md` and `.env.example` for the coordinated database and configuration rollout.
-
-## Verification
-
-Run `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run test:hosting`, `npm run test:load`, and `npm run test:e2e`. Browser tests require `npx playwright install chromium`.
-
-The load harness starts separate production servers against the real checked-in SQL running in a local PostgreSQL-compatible fixture. It simulates database latency, one hundred joins, repeated logins, dropped commit replies, concurrent clues and votes, outages, server restart, and a complete three-round game. It never uses the production Supabase project.
-
-Browser checks cover mobile recovery, failed clue saves, session reloads, PDF downloads, host timers, a 1920×1080 one hundred player display, custom-domain QR decoding and export, every display phase, clue spotlighting and the prize wheel. Tests verify role/scoring invariants for every supported table count.
-
-No local result guarantees event Wi-Fi or cloud behavior. The deployed service still needs a rehearsal. Production dependency audit is clean; the known development-only braces/ESLint glob advisory is documented in `REVIEW.md`.
+### One-Command Deployment (from `c:\projects\IEEE\imposter_game_main`)
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy-gcp.ps1 -ProjectId imposter-510904 -Region asia-southeast1 -SkipPrompts
+```

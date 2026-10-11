@@ -30,7 +30,7 @@ In the intended Supabase project's SQL editor:
 
 Both migrations can be rerun and preserve the saved game. Do not delete `game_runtime` or `game_runtime_commands` to fix deployment errors. The second migration adds a read-only readiness function and refreshes the API schema cache.
 
-Legacy table codes and round plans import only when no live runtime state exists. Invalid legacy setup produces an error rather than silently discarding data. Correct the legacy rows before first initialization: 2–16 unique tables, unique four-letter codes, and 1–10 complete round plans.
+Legacy table codes and round plans import only when no live runtime state exists. Invalid legacy setup produces an error rather than silently discarding data. Correct the legacy rows before first initialization: 2–20 unique teams, unique four-letter codes, and 1–10 complete round plans.
 
 Upgrade between games. An old browser-only round cannot be migrated. Reload old tabs and have players rejoin once after the coordinated upgrade.
 
@@ -44,7 +44,7 @@ Create these named secrets in **the same Cloud project** using Secret Manager's 
 | `SUPABASE_SERVICE_ROLE_KEY` | That project's server `service_role` key or server secret key; never its anon/publishable key |
 | `ADMIN_PASSWORD` | Host password |
 | `SESSION_SECRET` | Shared random value, at least 32 characters |
-| `LOGIN_URL` (optional) | Public player landing URL, for example `https://game.example.org`; not `/admin` |
+| `LOGIN_URL` (optional) | Public player landing URL (`https://imposters.keyblocks.org` in production); not `/admin` |
 
 Generate `SESSION_SECRET` locally with `openssl rand -hex 32` and store it privately. Keep its value unchanged throughout the event, across all instances and serving revisions. `ADMIN_USERNAME` defaults to `admin`; an existing server override is retained by the deployment scripts.
 
