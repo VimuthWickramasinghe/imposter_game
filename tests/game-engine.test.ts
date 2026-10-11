@@ -153,7 +153,7 @@ test('starting an already-running timer preserves its original deadline', () => 
   assert.equal(repeated.timerRemaining, 58);
 });
 test('role assignment and scoring invariants hold for every supported table count', () => {
-  for (let count = 2; count <= 16; count++) {
+  for (let count = 2; count <= 20; count++) {
     for (const requested of new Set([1, 3, 15])) {
       let setup = initial(count);
       setup.roundPlans[0].numImposters = requested;

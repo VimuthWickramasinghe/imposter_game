@@ -6,7 +6,8 @@ param(
     [string]$ServiceName = "imposter-game",
     [switch]$SkipPrompts,
     [string]$RuntimeServiceAccount = "",
-    [string]$BuildServiceAccount = ""
+    [string]$BuildServiceAccount = "",
+    [switch]$OmitLoginUrl
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -27,7 +28,7 @@ if (-not (Get-Command gcloud -ErrorAction SilentlyContinue)) { throw "Install Go
 if (-not (Test-Path "Dockerfile") -or -not (Test-Path "package-lock.json")) { throw "Use the deployment script in this project." }
 if ([string]::IsNullOrWhiteSpace($ProjectId)) { $ProjectId = Get-GcloudText config get-value project }
 if ([string]::IsNullOrWhiteSpace($ProjectId) -or $ProjectId -eq "(unset)") { throw "Pass -ProjectId YOUR_PROJECT_ID." }
-if ($ServiceName -notmatch '^[a-z]([a-z0-9-]*[a-z0-9])?$' -or $ServiceName.Length -gt 49) { throw "Use a valid Cloud Run service name (1–49 lowercase letters, numbers, hyphens)." }
+if ($ServiceName -notmatch '^[a-z]([a-z0-9-]*[a-z0-9])?$' -or $ServiceName.Length -gt 49) { throw "Use a valid Cloud Run service name (1-49 lowercase letters, numbers, hyphens)." }
 Write-Host "Deploying $ServiceName in $ProjectId / $Region from $PSScriptRoot"
 Write-Host "Apply the Supabase schema/migration first. Deploy between games; do not rotate SESSION_SECRET during an event."
 Invoke-Gcloud services enable run.googleapis.com secretmanager.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com "--project=$ProjectId" --quiet
@@ -99,7 +100,11 @@ if ($secretNames -notcontains 'LOGIN_URL') {
     }
 }
 $mounts = @()
-foreach ($name in @('SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'ADMIN_PASSWORD', 'SESSION_SECRET', 'LOGIN_URL')) {
+$secretsToMount = @('SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'ADMIN_PASSWORD', 'SESSION_SECRET')
+if (-not $OmitLoginUrl -and $secretNames -contains 'LOGIN_URL') {
+    $secretsToMount += 'LOGIN_URL'
+}
+foreach ($name in $secretsToMount) {
     if ($secretNames -notcontains $name) { continue }
     $version = (Get-GcloudText secrets versions list $name "--project=$ProjectId" '--filter=state=ENABLED' '--sort-by=~createTime' --limit=1 '--format=value(name)').Split('/')[-1]
     if ($version -notmatch '^\d+$') { throw "$name has no enabled numeric version. Add/enable a version before deploying." }

@@ -71,12 +71,11 @@ export default function DisplayPage() {
   const [loginUrl, setLoginUrl] = useState('');
   const [fullscreen, setFullscreen] = useState(false);
   const [screenError, setScreenError] = useState('');
-  const [selection, setSelection] = useState({ round: -1, collection: -1, selected: 1 });
-  const [popup, setPopup] = useState<{ scope: string; type: 'qr' | 'clue' | 'wheel'; teamId?: number } | null>(null);
+  const [popup, setPopup] = useState<{ scope: string; type: 'wheel'; teamId?: number } | null>(null);
   const scope = `${state.gameId}:${state.currentRound}:${state.currentCollection}:${state.phase}`;
   const activePopup = popup?.scope === scope ? popup : null;
   const closePopup = useCallback(() => setPopup(null), []);
-  const openPopup = (type: 'qr' | 'clue' | 'wheel', teamId?: number) => setPopup({ scope, type, teamId });
+  const openPopup = (type: 'wheel', teamId?: number) => setPopup({ scope, type, teamId });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -114,15 +113,12 @@ export default function DisplayPage() {
   const leaders = topScore > 0 ? standings.filter(team => team.score === topScore) : [];
   const leaderIds = leaders.map(team => team.id);
   const round = state.rounds[state.currentRound - 1];
-  const selectedCollection = selection.round === state.currentRound && selection.collection === state.currentCollection ? selection.selected : state.currentCollection;
-  const clues = state.submissions.filter(sub => sub.roundNumber === state.currentRound && sub.collectionNumber === selectedCollection);
-  const submittedTeams = new Map(clues.map(clue => [clue.teamNumber, clue]));
+  const clues = state.submissions.filter(sub => sub.roundNumber === state.currentRound && sub.collectionNumber === state.currentCollection);
   const votedCount = teams.filter(hasVoted).length;
   const isResults = state.phase === 'reveal' || state.phase === 'finished';
   const isFinished = state.phase === 'finished';
   const activeStep = state.phase === 'setup' ? 0 : ['round-start', 'discussion'].includes(state.phase) ? 1 : state.phase === 'voting' ? 2 : 3;
   const steps = ['Check in', 'Share clues', 'Cast your vote', 'The reveal'];
-  const spotlitClue = submittedTeams.get(activePopup?.teamId ?? 0);
   const imposters = round?.imposterTeamIds.length ? round.imposterTeamIds : round?.imposterTeamId ? [round.imposterTeamId] : [];
   const showTimer = ['discussion', 'voting'].includes(state.phase) && (state.timerIsRunning || state.timerFinished);
 
@@ -162,9 +158,8 @@ export default function DisplayPage() {
             </div>
             <div className={s.joinPanel}>
               <span className={s.qrCaption}>YOUR WAY INTO THE GAME</span>
-              <button className={s.qrButton} type="button" onClick={() => openPopup('qr')} aria-label="Enlarge QR code"><QrCode url={loginUrl} /></button>
+              <div className={s.qrButton}><QrCode url={loginUrl} /></div>
               <a href={loginUrl || undefined} className={s.joinAddress} target="_blank" rel="noreferrer">{joinAddress(loginUrl) || 'Getting the game address…'}</a>
-              <button type="button" className={s.enlargeLink} onClick={() => openPopup('qr')}><Icon name="expand" />Enlarge QR code</button>
             </div>
           </section>
 
@@ -191,20 +186,35 @@ export default function DisplayPage() {
           </aside>
         </> : ['discussion', 'round-start'].includes(state.phase) ? <>
           <section className={s.phaseHeader}><div><span className={s.pill}>ROUND {state.currentRound} · COLLECTION {state.currentCollection} OF 3</span><h2>Say a little.<br /><em>Reveal a lot.</em></h2><p>Up to three words. Every clue counts.</p></div>
-            <div className={s.phaseProgress}><span className={s.eyebrow}>COLLECTION {selectedCollection} CLUES</span><strong>{clues.length}<small> / {teams.length}</small></strong><Progress value={clues.length} total={teams.length} label="Clues submitted" /><span>{selectedCollection < state.currentCollection ? 'Clues from an earlier collection.' : selectedCollection > state.currentCollection ? 'This collection will open later.' : clues.length === teams.length ? 'Every table has shared a clue.' : `${teams.length - clues.length} ${teams.length - clues.length === 1 ? 'table is' : 'tables are'} still thinking.`}</span></div>
+            <div className={s.phaseProgress}><span className={s.eyebrow}>COLLECTION {state.currentCollection} CLUES</span><strong>{clues.length}<small> / {teams.length}</small></strong><Progress value={clues.length} total={teams.length} label="Clues submitted" /><span>{clues.length === teams.length ? 'Every table has shared a clue.' : `${teams.length - clues.length} ${teams.length - clues.length === 1 ? 'table is' : 'tables are'} still thinking.`}</span></div>
           </section>
-          <div className={s.boardToolbar}><div className={s.collectionTabs} role="group" aria-label="Clue collections">{[1, 2, 3].map(number => <button key={number} type="button" aria-pressed={selectedCollection === number}
-            className={cx(selectedCollection === number && s.selectedTab)} onClick={() => setSelection({ round: state.currentRound, collection: state.currentCollection, selected: number })}>
-            Collection {number}{number === state.currentCollection && <span>LIVE</span>}
-          </button>)}</div><span className={s.boardHint}>Select a clue to spotlight it.</span></div>
+          <div className={s.boardToolbar}><div className={s.collectionTabs} role="group" aria-label="Clue collections">{[1, 2, 3].map(number => <button key={number} type="button" aria-pressed={state.currentCollection === number}
+            className={cx(state.currentCollection === number && s.selectedTab)} style={{ pointerEvents: 'none' }}>
+            Collection {number}{number === state.currentCollection ? <span>LIVE</span> : number < state.currentCollection ? <span>DONE</span> : <span>UPCOMING</span>}
+          </button>)}</div><span className={s.boardHint}>All collection clues are shown live on the cards</span></div>
           <div className={cx(s.clueGrid, teams.length > 8 && s.denseGrid)}>
             {teams.map(team => {
-              const clue = submittedTeams.get(team.id);
-              return <button type="button" key={team.id} disabled={!clue} onClick={() => openPopup('clue', team.id)} className={cx(s.clueCard, !!clue && s.submittedCard)} aria-label={`Spotlight Table ${team.id} clue`}>
-                <div className={s.clueCardTop}><span className={s.tableNumber}>{String(team.id).padStart(2, '0')}</span><span>Table {team.id}</span><span className={s.clueState}>{clue ? <Icon name="check" /> : 'Thinking'}</span></div>
-                <p className={cx(s.clueText, !clue && s.waitingClue)}>{clue?.answer || 'A little mystery…'}</p>
-                <small>{clue ? `Collection ${selectedCollection} · ${clue.timeFormatted}` : 'Waiting for a clue'}</small>
-              </button>;
+              const c1 = state.submissions.find(sub => sub.roundNumber === state.currentRound && sub.teamNumber === team.id && sub.collectionNumber === 1);
+              const c2 = state.submissions.find(sub => sub.roundNumber === state.currentRound && sub.teamNumber === team.id && sub.collectionNumber === 2);
+              const c3 = state.submissions.find(sub => sub.roundNumber === state.currentRound && sub.teamNumber === team.id && sub.collectionNumber === 3);
+              const currentClue = state.currentCollection === 1 ? c1 : state.currentCollection === 2 ? c2 : c3;
+              return <article key={team.id} className={cx(s.clueCard, Boolean(currentClue) && s.submittedCard)} aria-label={`Table ${team.id} clues`}>
+                <div className={s.clueCardTop}><span className={s.tableNumber}>{String(team.id).padStart(2, '0')}</span><span>Table {team.id}</span><span className={s.clueState}>{currentClue ? <><Icon name="check" />Ready</> : 'Thinking'}</span></div>
+                <div className={s.cluesList}>
+                  <div className={cx(s.clueEntry, state.currentCollection === 1 && s.clueEntryActive)}>
+                    <div className={s.clueEntryHeader}><span>Collection 1</span>{state.currentCollection === 1 && <b>LIVE</b>}</div>
+                    {c1 ? <p className={s.clueEntryText}>{c1.answer}</p> : state.currentCollection === 1 ? <p className={s.clueEntryWaiting}>Waiting for clue…</p> : <p className={s.clueEntryMuted}>—</p>}
+                  </div>
+                  <div className={cx(s.clueEntry, state.currentCollection === 2 && s.clueEntryActive, state.currentCollection < 2 && s.clueEntryUpcoming)}>
+                    <div className={s.clueEntryHeader}><span>Collection 2</span>{state.currentCollection === 2 && <b>LIVE</b>}</div>
+                    {c2 ? <p className={s.clueEntryText}>{c2.answer}</p> : state.currentCollection === 2 ? <p className={s.clueEntryWaiting}>Waiting for clue…</p> : state.currentCollection < 2 ? <p className={s.clueEntryMuted}>Upcoming</p> : <p className={s.clueEntryMuted}>—</p>}
+                  </div>
+                  <div className={cx(s.clueEntry, state.currentCollection === 3 && s.clueEntryActive, state.currentCollection < 3 && s.clueEntryUpcoming)}>
+                    <div className={s.clueEntryHeader}><span>Collection 3</span>{state.currentCollection === 3 && <b>LIVE</b>}</div>
+                    {c3 ? <p className={s.clueEntryText}>{c3.answer}</p> : state.currentCollection === 3 ? <p className={s.clueEntryWaiting}>Waiting for clue…</p> : <p className={s.clueEntryMuted}>Upcoming</p>}
+                  </div>
+                </div>
+              </article>;
             })}
           </div>
         </> : state.phase === 'voting' ? <>
@@ -215,6 +225,37 @@ export default function DisplayPage() {
             <div className={s.tableCardTop}><span>TABLE</span><span className={cx(s.tableState, hasVoted(team) && s.tableReady)}>{hasVoted(team) ? <><Icon name="check" />Vote locked</> : 'Deciding'}</span></div>
             <div className={s.tableCardBody}><strong>{String(team.id).padStart(2, '0')}</strong></div><p>{team.name}</p>
           </article>)}</div>
+          <section className={s.votingCluesSection}>
+            <div className={s.votingCluesHeader}>
+              <div><span className={s.eyebrow}>CLUES REVIEW</span><h3>Round {state.currentRound} Clues Matrix</h3></div>
+              <span className={s.boardHint}>All clues submitted this round</span>
+            </div>
+            <div className={s.cluesTableContainer}>
+              <table className={s.cluesTable}>
+                <thead>
+                  <tr>
+                    <th style={{ width: '120px' }}>Table</th>
+                    <th>Collection 1</th>
+                    <th>Collection 2</th>
+                    <th>Collection 3</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {teams.map(team => {
+                    const c1 = state.submissions.find(sub => sub.roundNumber === state.currentRound && sub.teamNumber === team.id && sub.collectionNumber === 1);
+                    const c2 = state.submissions.find(sub => sub.roundNumber === state.currentRound && sub.teamNumber === team.id && sub.collectionNumber === 2);
+                    const c3 = state.submissions.find(sub => sub.roundNumber === state.currentRound && sub.teamNumber === team.id && sub.collectionNumber === 3);
+                    return <tr key={team.id}>
+                      <td><strong>Table {String(team.id).padStart(2, '0')}</strong></td>
+                      <td>{c1 ? <span className={s.tableClueBadge}>{c1.answer}</span> : <span style={{ color: '#566a7e' }}>—</span>}</td>
+                      <td>{c2 ? <span className={s.tableClueBadge}>{c2.answer}</span> : <span style={{ color: '#566a7e' }}>—</span>}</td>
+                      <td>{c3 ? <span className={s.tableClueBadge}>{c3.answer}</span> : <span style={{ color: '#566a7e' }}>—</span>}</td>
+                    </tr>;
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
           <p className={s.waitingHost}>The host will reveal the imposters when voting closes.</p>
         </> : isResults ? <>
           <section className={cx(s.resultsHero, isFinished && s.finalHero)}>
@@ -244,19 +285,11 @@ export default function DisplayPage() {
 
       <footer className={s.footer}><span>{state.phase === 'setup' ? 'THE BEST BLUFF WINS.' : isFinished ? 'THANKS FOR PLAYING. KEEP THEM GUESSING.' : 'KEEP YOUR CLUES CLOSE. YOUR SUSPICIONS CLOSER.'}</span>
         <div>{showTimer && <span className={cx(s.timer, state.timerRemaining <= 10 && s.timerUrgent)} aria-label="Round timer">{state.timerFinished ? 'Time’s up' : `${Math.floor(state.timerRemaining / 60)}:${String(state.timerRemaining % 60).padStart(2, '0')}`}</span>}
-          <button type="button" className={s.footerJoin} onClick={() => openPopup('qr')}><Icon name="qr" />{joinAddress(loginUrl) || 'Join the game'}<Icon name="expand" /></button>
+          <span className={s.footerJoin}><Icon name="qr" />{joinAddress(loginUrl) || 'Join the game'}</span>
         </div>
       </footer>
     </div>
 
-    {activePopup?.type === 'qr' && <StageDialog title="Scan to join the game" onClose={closePopup} className={s.qrDialog}>
-      <span className={s.eyebrow}>YOUR TABLE IS WAITING</span><h2>Scan. Join. Play.</h2><QrCode url={loginUrl} /><a className={s.dialogAddress} href={loginUrl || undefined} target="_blank" rel="noreferrer">{joinAddress(loginUrl)}</a>
-      <p>Enter your table number and the 4-letter code on your slip.</p>
-      {loginUrl && <a className={s.qrDownload} href={`/api/qr?url=${encodeURIComponent(loginUrl)}&download=1`} download="imposter-game-qr.svg">Download QR for print or Cloud Storage</a>}
-    </StageDialog>}
-    {activePopup?.type === 'clue' && spotlitClue && <StageDialog title={`Table ${spotlitClue.teamNumber} clue`} onClose={closePopup} className={s.spotlightDialog}>
-      <span className={s.eyebrow}>ROUND {state.currentRound} · COLLECTION {selectedCollection}</span><h2>Table {spotlitClue.teamNumber}</h2><p className={s.spotlightClue}>{spotlitClue.answer}</p><span className={s.spotlightFootnote}>WHAT DOES YOUR TABLE THINK?</span>
-    </StageDialog>}
     {activePopup?.type === 'wheel' && <StageDialog title="Prize wheel" onClose={closePopup} className={s.wheelDialog}><PrizeWheel teams={leaders.length > 1 ? leaders : teams} /></StageDialog>}
   </main>;
 }

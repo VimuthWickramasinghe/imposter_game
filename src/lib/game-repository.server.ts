@@ -50,7 +50,7 @@ export class SupabaseStorage implements StateStorage {
       if (!imported.success || imported.data.type !== 'setGeneratedTeams' ||
           new Set(imported.data.teams.map(t => t.teamNumber)).size !== imported.data.teams.length ||
           new Set(imported.data.teams.map(t => t.teamCode)).size !== imported.data.teams.length) {
-        throw new Error('Cannot import existing table setup. Use 2–16 unique table numbers within 1–16, unique four-letter codes and names of 1–100 characters. Correct game_teams (or teams) in Supabase and retry; no saved rows were changed.');
+        throw new Error('Cannot import existing table setup. Use 2–20 unique table numbers within 1–20, unique four-letter codes and names of 1–100 characters. Correct game_teams (or teams) in Supabase and retry; no saved rows were changed.');
       }
       teams = imported.data.teams;
     }

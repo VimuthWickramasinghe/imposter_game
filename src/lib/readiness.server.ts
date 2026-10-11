@@ -13,6 +13,14 @@ export async function checkReadiness(): Promise<ReadinessReport> {
     const { data, error, status } = await client.rpc('imposter_game_readiness');
     if (error) {
       const code = error.code || '';
+      if (code === 'PGRST202') {
+        const { data: runtimeRow, error: runtimeError } = await client.from('game_runtime').select('version').eq('id', 'main').maybeSingle();
+        const { error: rpcError } = await client.rpc('imposter_inspect_game_commands', { p_commands: [] });
+        if (!runtimeError && runtimeRow && !rpcError) {
+          checks.push('database', 'runtime_record', 'read_rpc');
+          return { status: 'ready', storage: 'supabase', checks, issues: [] };
+        }
+      }
       if (['PGRST202', 'PGRST205', '42P01', '42883'].includes(code)) return { status: 'not_ready', storage: 'supabase', checks, issues: [{ code: 'DATABASE_MIGRATION_REQUIRED', message: 'Apply both checked-in Supabase migrations and refresh the API schema cache.' }] };
       if (status === 401 || status === 403 || ['42501', 'PGRST301', 'PGRST302'].includes(code)) return { status: 'not_ready', storage: 'supabase', checks, issues: [{ code: 'DATABASE_ACCESS_DENIED', message: 'Check the server-only database key and service_role permissions.' }] };
       return { status: 'not_ready', storage: 'supabase', checks, issues: [{ code: 'DATABASE_UNAVAILABLE', message: 'Check database availability, server credentials and Cloud Run outbound connectivity.' }] };

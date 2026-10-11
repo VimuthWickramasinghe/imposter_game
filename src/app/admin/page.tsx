@@ -257,7 +257,7 @@ function TeamSetupTab() {
     try {
       const current = await loadTeamsFromDatabase();
       if (!current.success) throw new Error(current.message || 'Could not load the saved table codes.');
-      downloadTeamSlipsPdf(current.data, loginUrl);
+      await downloadTeamSlipsPdf(current.data, loginUrl);
     } catch (err) {
       console.error('Failed to generate PDF:', err);
       setSaveStatus({ loading: false, success: false, message: err instanceof Error ? err.message : 'Could not generate slips.' });
@@ -460,7 +460,7 @@ function TeamSetupTab() {
             <label className="block text-xs font-semibold uppercase tracking-wider text-gray-600 mb-1">
               Number of Teams: <span className="text-gray-900 font-bold">{state.numTeams}</span>
             </label>
-            <p className="text-xs text-gray-400">Choose between 2 to 16 participating teams.</p>
+            <p className="text-xs text-gray-400">Choose between 2 to 20 participating teams.</p>
           </div>
           <div className="flex items-center gap-2">
             <div className="flex items-center border border-gray-200 rounded-lg overflow-hidden bg-white">
@@ -476,7 +476,7 @@ function TeamSetupTab() {
               <button
                 type="button"
                 onClick={() => setNumTeams(state.numTeams + 1)}
-                disabled={state.numTeams >= 16}
+                disabled={state.numTeams >= 20}
                 className="w-9 h-9 flex items-center justify-center text-gray-600 hover:bg-gray-50 text-base font-bold disabled:opacity-30 cursor-pointer"
               >
                 +

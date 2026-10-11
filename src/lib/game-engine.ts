@@ -6,7 +6,7 @@ import {
   type GameState, type GeneratedTeam, type Round, type RoundPlanItem, type Team,
 } from './game-model';
 
-const teamNumber = z.number().int().min(1).max(16);
+const teamNumber = z.number().int().min(1).max(20);
 const roundNumber = z.number().int().min(1).max(MAX_ROUNDS);
 const collectionNumber = z.number().int().min(1).max(3);
 const scope = { roundNumber, collectionNumber };
@@ -16,18 +16,18 @@ const generatedTeam = z.object({
 });
 const roundPlan = z.object({
   roundNumber, word: z.string().trim().min(1).max(100), hint: z.string().trim().min(1).max(500),
-  numImposters: z.number().int().min(1).max(15),
+  numImposters: z.number().int().min(1).max(19),
 });
 export const actionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('join'), teamNumber, code: z.string().regex(/^[A-Z]{4}$/), deviceId: z.uuid().transform(id => id.toLowerCase()), playerName: z.string().trim().max(80).optional() }),
   z.object({ type: z.literal('submitAnswer'), ...scope, teamNumber, answer: z.string().trim().min(1).max(150) }),
   z.object({ type: z.literal('castVote'), roundNumber, voterTeamId: teamNumber, targetTeamId: teamNumber }),
-  z.object({ type: z.literal('setNumTeams'), count: z.number().int().min(2).max(16) }),
+  z.object({ type: z.literal('setNumTeams'), count: z.number().int().min(2).max(20) }),
   z.object({ type: z.literal('updateTeamCode'), teamNumber, code: z.string().regex(/^[A-Z]{0,4}$/) }),
   z.object({ type: z.literal('regenerateAllCodes') }),
-  z.object({ type: z.literal('setGeneratedTeams'), teams: z.array(generatedTeam).min(2).max(16) }),
+  z.object({ type: z.literal('setGeneratedTeams'), teams: z.array(generatedTeam).min(2).max(20) }),
   z.object({ type: z.literal('setNumRounds'), count: z.number().int().min(1).max(MAX_ROUNDS) }),
-  z.object({ type: z.literal('updateRoundPlanItem'), index: z.number().int().min(0).max(MAX_ROUNDS - 1), update: z.object({ word: z.string().max(100).optional(), hint: z.string().max(500).optional(), numImposters: z.number().int().min(1).max(15).optional() }) }),
+  z.object({ type: z.literal('updateRoundPlanItem'), index: z.number().int().min(0).max(MAX_ROUNDS - 1), update: z.object({ word: z.string().max(100).optional(), hint: z.string().max(500).optional(), numImposters: z.number().int().min(1).max(19).optional() }) }),
   z.object({ type: z.literal('setRoundPlans'), plans: z.array(roundPlan).min(1).max(MAX_ROUNDS) }),
   z.object({ type: z.literal('removeParticipant'), participantId: z.string().min(1).max(100) }),
   z.object({ type: z.literal('simulateParticipantJoin'), teamNumber }),
