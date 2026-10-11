@@ -1,125 +1,130 @@
-# Google Cloud Deployment & Secret Manager Guide
+# Hosting on Google Cloud Run
 
-This guide explains how to host the **Imposter Game** on **Google Cloud Run** with secure secrets managed via **Google Cloud Secret Manager**.
+Use this guide for the checked-in Docker application. Supabase PostgreSQL holds the live game, players, clues, votes, timers and retry receipts. Cloud Run instances share the same database and signing secret. A bucket is optional for a printable QR; it is not the game database.
 
----
+## 1. Confirm the target before deploying
 
-## 🎯 Architecture Overview
+Deploy the updated **main** branch or a recorded release commit. The repository also has an older `Vimuth-bug-fix` branch with the previous browser state implementation; do not use it for this release. Check your local branch and commit before uploading:
 
-- **Host Service**: Google Cloud Run (Serverless container autoscaling from 0 to N).
-- **Secrets Management**: Google Cloud Secret Manager.
-- **Printed Slips Login URL**: Managed strictly via Secret Manager / `.env` (no manual UI input needed).
-- **Next.js Engine**: Standalone container with dynamic runtime config (`/api/config`), ensuring secrets mounted by Cloud Run take effect immediately.
-
----
-
-## 🔑 Secret Names in Google Cloud Secret Manager
-
-| Secret Name | Description | Example Value |
-|---|---|---|
-| `LOGIN_URL` | Game login portal URL printed on team slips | `https://imposter-game-xyz-uc.a.run.app` or `https://game.yourdomain.com` |
-| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL | `https://abcdefghijkl.supabase.co` |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key | `sbp_...` |
-
----
-
-## 🚀 Option 1: Automated Script (Recommended)
-
-### On Windows (PowerShell):
-```powershell
-.\deploy-gcp.ps1
-```
-Or specify parameters directly:
-```powershell
-.\deploy-gcp.ps1 -ProjectId "your-gcp-project-id" -Region "us-central1" -ServiceName "imposter-game"
-```
-
-### On Google Cloud Shell / Linux / macOS (Bash):
 ```bash
-chmod +x deploy-gcp.sh
-./deploy-gcp.sh "your-gcp-project-id" "us-central1" "imposter-game"
+git branch --show-current
+git log -1 --oneline
 ```
 
-The script will automatically:
-1. Verify `gcloud` CLI.
-2. Enable required GCP APIs (`run`, `secretmanager`, `cloudbuild`, `artifactregistry`).
-3. Prompt for and create/update secrets in Secret Manager.
-4. Grant the Cloud Run Service Account the `secretmanager.secretAccessor` IAM role.
-5. Build and deploy the Docker container to Cloud Run mounting all secrets.
-6. Print your public Service URL and Admin URL (`/admin`).
-7. Optionally update the `LOGIN_URL` secret with your newly deployed Cloud Run URL!
+Record the **project ID**, **region**, **service name**, and public player domain. Use the actual project ID, not its display name. Check billing is enabled. Every command below explicitly selects the project; do not rely on another project's active CLI setting.
 
----
-
-## 🛠️ Option 2: Step-by-Step Manual Deployment
-
-If you prefer running commands manually:
-
-### 1. Authenticate and Set Project
 ```bash
 gcloud auth login
-gcloud config set project YOUR_PROJECT_ID
+gcloud projects describe YOUR_PROJECT_ID --format='value(projectId,projectNumber)'
+gcloud run services list --project=YOUR_PROJECT_ID --region=YOUR_REGION
 ```
 
-### 2. Enable Required APIs
+For a new service, `imposter-game` is the suggested name. Choose a region near the event and database. Use one public hostname consistently on the host laptop, projector and phones; cookies are scoped to their hostname.
+
+## 2. Apply the Supabase schema
+
+In the intended Supabase project's SQL editor:
+
+- **New database:** execute the entire `supabase_schema.sql` once.
+- **Existing database:** execute `supabase/migrations/202610070001_reliable_game_state.sql`, then `supabase/migrations/202610080001_hosting_readiness.sql`.
+
+Both migrations can be rerun and preserve the saved game. Do not delete `game_runtime` or `game_runtime_commands` to fix deployment errors. The second migration adds a read-only readiness function and refreshes the API schema cache.
+
+Legacy table codes and round plans import only when no live runtime state exists. Invalid legacy setup produces an error rather than silently discarding data. Correct the legacy rows before first initialization: 2–20 unique teams, unique four-letter codes, and 1–10 complete round plans.
+
+Upgrade between games. An old browser-only round cannot be migrated. Reload old tabs and have players rejoin once after the coordinated upgrade.
+
+## 3. Create server configuration
+
+Create these named secrets in **the same Cloud project** using Secret Manager's console. Paste exact values without quotation marks or trailing newlines.
+
+| Secret name | Value |
+| --- | --- |
+| `SUPABASE_URL` | Actual Supabase project URL, for example `https://PROJECT_REF.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | That project's server `service_role` key or server secret key; never its anon/publishable key |
+| `ADMIN_PASSWORD` | Host password |
+| `SESSION_SECRET` | Shared random value, at least 32 characters |
+| `LOGIN_URL` (optional) | Public player landing URL (`https://imposters.keyblocks.org` in production); not `/admin` |
+
+Generate `SESSION_SECRET` locally with `openssl rand -hex 32` and store it privately. Keep its value unchanged throughout the event, across all instances and serving revisions. `ADMIN_USERNAME` defaults to `admin`; an existing server override is retained by the deployment scripts.
+
+The scripts preserve existing secrets and pin **numeric enabled versions** for each deployed revision. Adding a new secret version requires deploying a new revision; existing processes retain their environment values. Never disable a version still referenced by a serving revision. Google recommends pinning environment secrets to a specific version. See [Cloud Run secrets](https://docs.cloud.google.com/run/docs/configuring/services/secrets).
+
+Without `LOGIN_URL`, the QR and slips use the public request hostname. Finish domain/DNS/TLS setup and verify the QR from a phone before printing. Credentials must never use `NEXT_PUBLIC_` names. Do not set `GAME_STORAGE=file` on Cloud Run.
+
+## 4. Prepare the build and runtime identities
+
+These are separate responsibilities even if the same account currently handles both. The deployment scripts show the selected identities and stop when preflight fails. They never grant IAM automatically.
+
+The build account needs the supported `roles/run.builder` role on the project. The deployer needs source deployment permissions and permission to act as the runtime service account and selected compute/custom build service account. API enablement, secret creation, and publishing a public service also need the appropriate administrative permissions. Have the project administrator follow Google's [source deployment permission guide](https://docs.cloud.google.com/run/docs/deploying-source-code).
+
+For a known build account, an administrator can grant:
+
 ```bash
-gcloud services enable \
-  run.googleapis.com \
-  secretmanager.googleapis.com \
-  cloudbuild.googleapis.com \
-  artifactregistry.googleapis.com
-```
-
-### 3. Create Secrets in Secret Manager
-```bash
-# 1. Login URL for tickets
-echo -n "https://your-game-domain.com" | gcloud secrets create LOGIN_URL \
-  --data-file=- \
-  --replication-policy="automatic"
-
-# 2. Supabase URL
-echo -n "https://your-project.supabase.co" | gcloud secrets create NEXT_PUBLIC_SUPABASE_URL \
-  --data-file=- \
-  --replication-policy="automatic"
-
-# 3. Supabase Publishable Key
-echo -n "your-supabase-publishable-key" | gcloud secrets create NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY \
-  --data-file=- \
-  --replication-policy="automatic"
-```
-
-### 4. Grant Cloud Run Access to Secret Manager
-Cloud Run uses your project's Compute Engine service account by default:
-```bash
-# Get your project number
-PROJECT_NUMBER=$(gcloud projects describe YOUR_PROJECT_ID --format="value(projectNumber)")
-
-# Grant Secret Manager Secret Accessor role
 gcloud projects add-iam-policy-binding YOUR_PROJECT_ID \
-  --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
-  --role="roles/secretmanager.secretAccessor"
+  --member=serviceAccount:BUILD_ACCOUNT_EMAIL --role=roles/run.builder
 ```
 
-### 5. Deploy to Google Cloud Run
-Deploy the application and mount Secret Manager secrets as environment variables:
-```bash
-gcloud run deploy imposter-game \
-  --source . \
-  --region us-central1 \
-  --platform managed \
-  --allow-unauthenticated \
-  --set-secrets="LOGIN_URL=LOGIN_URL:latest,NEXT_PUBLIC_LOGIN_URL=LOGIN_URL:latest,NEXT_PUBLIC_SUPABASE_URL=NEXT_PUBLIC_SUPABASE_URL:latest,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:latest"
-```
-
----
-
-## 🔄 How to Update the Login URL Later
-
-Whenever you change your domain or get a new Cloud Run URL, update the `LOGIN_URL` secret directly without rebuilding your Docker container:
+For the selected build account and runtime account, an administrator can grant the deployer permission to act as that identity (repeat if different):
 
 ```bash
-echo -n "https://new-domain.com" | gcloud secrets versions add LOGIN_URL --data-file=-
+gcloud iam service-accounts add-iam-policy-binding ACCOUNT_EMAIL \
+  --project=YOUR_PROJECT_ID --member=user:DEPLOYER_EMAIL \
+  --role=roles/iam.serviceAccountUser
 ```
 
-Because Cloud Run references `LOGIN_URL:latest`, restarts or new instances will automatically fetch the new URL. The Admin panel queries `/api/config` at runtime, so newly generated PDF slips will immediately display the updated URL.
+See [Cloud Build account permissions](https://docs.cloud.google.com/build/docs/cloud-build-service-account-updates) for custom/default build identities.
 
+Grant the **runtime** account secret access on each configured secret (repeat with its name):
+
+```bash
+gcloud secrets add-iam-policy-binding SECRET_NAME --project=YOUR_PROJECT_ID \
+  --member=serviceAccount:RUNTIME_ACCOUNT_EMAIL \
+  --role=roles/secretmanager.secretAccessor
+```
+
+Wait a few minutes for IAM changes to propagate. Broad project storage administrator access is unnecessary for game runtime.
+
+## 5. Deploy the checked-in source
+
+From this repository on macOS/Linux:
+
+```bash
+bash deploy-gcp.sh YOUR_PROJECT_ID YOUR_REGION imposter-game
+```
+
+Optional fourth/fifth arguments select runtime/build service account emails:
+
+```bash
+bash deploy-gcp.sh YOUR_PROJECT_ID YOUR_REGION imposter-game \
+  RUNTIME_ACCOUNT_EMAIL BUILD_ACCOUNT_EMAIL
+```
+
+On Windows PowerShell:
+
+```powershell
+.\deploy-gcp.ps1 -ProjectId YOUR_PROJECT_ID -Region YOUR_REGION -ServiceName imposter-game
+```
+
+Optional switches are `-RuntimeServiceAccount`, `-BuildServiceAccount`, and `-SkipPrompts`. `-SkipPrompts` requires existing secrets or explicit values in local `.env`/`.env.local`. On Bash, a noninteractive deployment requires the four secrets to exist already. Neither script supplies placeholder passwords or an unrelated domain.
+
+The scripts build the Dockerfile in Cloud Build, select the runtime identity, mount pinned secrets, remove conflicting old literal variables, clear previous buildpack and command/argument overrides, set port 8080, and deploy 2 vCPU / 2 GiB with concurrency 100, one warm instance, at most five instances, and a 60-second timeout. They stop on failed commands and verify `/api/health` and `/api/game` before reporting success. A failed verification can leave the new revision serving; follow the troubleshooting guide immediately.
+
+The `.gcloudignore` and `.dockerignore` exclude credentials, local game state and generated files. Fonts are checked into the application; building needs npm and container registries, but no Google Fonts access. The runtime starts Node 22's standalone server, listens on `0.0.0.0:$PORT`, and serves copied static assets. See Google's [container contract](https://docs.cloud.google.com/run/docs/container-contract).
+
+## 6. Verify before admitting students
+
+Open `https://YOUR_PUBLIC_HOST/api/health`. Require HTTP **200**, `status: ready`, `storage: supabase`, and no issues. A successful page load alone is insufficient. Then follow [EVENT_RUNBOOK.md](EVENT_RUNBOOK.md) for a complete practice game on real phones and the event Wi-Fi.
+
+Use [HOSTING_TROUBLESHOOTING.md](HOSTING_TROUBLESHOOTING.md) for build, startup, permission and database errors. The local checks simulate 100 participants; production latency and Wi-Fi still need rehearsal.
+
+## Optional Cloud Storage QR copy
+
+At `/display`, enlarge the QR and download `imposter-game-qr.svg`. Upload it to your existing bucket:
+
+```bash
+gcloud storage cp imposter-game-qr.svg gs://YOUR_BUCKET/imposter-game-qr.svg \
+  --project=YOUR_PROJECT_ID --content-type=image/svg+xml
+```
+
+Use the bucket's intended access settings. The live projector continues generating its QR inside the app. After changing the player URL, export a new QR and replace printed copies. See the [Cloud Storage copy reference](https://docs.cloud.google.com/sdk/gcloud/reference/storage/cp).
